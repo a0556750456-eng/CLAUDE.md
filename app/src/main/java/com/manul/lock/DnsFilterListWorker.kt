@@ -158,7 +158,11 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
 
     private fun fetchDomains(categoryId: String, url: String): FetchedList? {
         val preferences = (applicationContext as ManulApplication).securePreferences
-        val connection = URL(url).openConnection() as HttpURLConnection
+        // PermanentHttps for Manul's exact list hosts (raw GitHub /
+        // jsDelivr mirror): a plain connection stalls behind Manul's
+        // own filtering VPN (#193). Non-permanent hosts fall back to a
+        // plain connection inside PermanentHttps.open.
+        val connection = PermanentHttps.open(URL(url))
         connection.connectTimeout = 12_000
         connection.readTimeout = 30_000
         connection.requestMethod = "GET"
@@ -225,7 +229,10 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
         internal fun parseDomains(text: String): Set<String> =
             parseDomainLines(text.lineSequence())
 
-        internal fun parseDomainLines(lines: Sequence<String>): Set<String> {
+        internal fun parseDomainLines(
+            lines: Sequence<String>,
+            maxDomains: Int = MAX_DOMAIN_COUNT,
+        ): Set<String> {
             val result = LinkedHashSet<String>()
             for (rawLine in lines) {
                 val line = rawLine.substringBefore('#').trim()
@@ -241,10 +248,21 @@ class DnsFilterListWorker(context: Context, parameters: WorkerParameters) :
                     if (domain.matches(DOMAIN_PATTERN) &&
                         domain != "localhost" &&
                         !domain.endsWith(".localhost") &&
-                        domain != "local"
+                        domain != "local" &&
+                        domain !in result
                     ) {
+                        if (result.size >= maxDomains) {
+                            // Never silently truncate a downloaded
+                            // list and report success: fail the
+                            // refresh so the previous list stays and
+                            // the failure is visible in the UI/log.
+                            throw IllegalStateException(
+                                "Downloaded DNS list exceeds the " +
+                                    "$maxDomains-domain limit; keeping " +
+                                    "previous list instead of truncating.",
+                            )
+                        }
                         result += domain
-                        if (result.size >= MAX_DOMAIN_COUNT) return result
                     }
                 }
             }

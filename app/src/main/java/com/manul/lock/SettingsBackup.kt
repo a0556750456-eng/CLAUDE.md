@@ -52,6 +52,45 @@ import org.json.JSONObject
 private const val BACKUP_FORMAT = "manul-settings-backup"
 private const val BACKUP_VERSION = 1
 
+// Hard bounds for restore: a damaged or crafted file must not hang
+// or OOM the app, and an oversized backup is rejected whole rather
+// than half-applied.
+internal const val MAX_BACKUP_CHARS = 4_000_000
+private const val MAX_BACKUP_PREFERENCES = 2_000
+private const val MAX_BACKUP_ENTRIES = 500
+private const val MAX_BACKUP_RANGES = 100
+private const val MAX_BACKUP_APPS = 2_000
+
+/**
+ * Fresh master-password check for backup export/restore, shared with
+ * the launcher layout backup. No master password set = nothing to
+ * verify (same rule as the settings backup in 1535).
+ */
+internal fun freshAdminPasswordOk(
+    preferences: SharedPreferences,
+    password: String,
+): Boolean {
+    val manager = PasswordManager(EncryptedPasswordStore(preferences))
+    return !manager.hasMasterPassword || manager.verifyMasterPassword(password)
+}
+
+/** Read at most [maxChars] chars; throws instead of truncating. */
+internal fun readBackupTextLimited(
+    input: java.io.InputStream,
+    maxChars: Int = MAX_BACKUP_CHARS,
+): String {
+    val reader = input.bufferedReader()
+    val out = StringBuilder()
+    val buffer = CharArray(8_192)
+    while (true) {
+        val read = reader.read(buffer)
+        if (read < 0) break
+        require(out.length + read <= maxChars) { "Backup file is too large." }
+        out.append(buffer, 0, read)
+    }
+    return out.toString()
+}
+
 // Match whole underscore-separated parts, not substrings: "keywords" in
 // dns_filter_keywords is an ordinary setting, while the "key" part in
 // remote_management_key is a secret and must never be backed up.
@@ -103,6 +142,7 @@ private data class ParsedBackup(
     val quotas: List<DailyQuotaEntity>,
     val zones: List<GeofenceZoneEntity>,
     val skippedSensitiveKeys: Int,
+    val skippedInvalidKeys: Int = 0,
 )
 
 private data class BackupPreview(
@@ -131,9 +171,12 @@ private fun decodePreferenceValue(obj: JSONObject): Any? {
         "i" -> (raw as? Number)?.toInt()
         "l" -> (raw as? Number)?.toLong()
         "f" -> (raw as? Number)?.toFloat()
-        "s" -> raw as? String
-        "ss" -> (raw as? JSONArray)?.let { array ->
-            (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }.toSet()
+        "s" -> (raw as? String)?.takeIf { it.length <= 1_000_000 }
+        "ss" -> (raw as? JSONArray)?.takeIf { it.length() <= MAX_BACKUP_APPS }?.let { array ->
+            (0 until array.length())
+                .mapNotNull { array.optString(it).takeIf { v -> v.isNotBlank() && v.length <= 500 } }
+                .toSet()
+                .takeIf { it.size == array.length() }
         }
         else -> null
     }
@@ -159,10 +202,13 @@ internal fun encryptSettingsBackup(plain: String, password: String): String {
 }
 
 internal fun decryptSettingsBackup(text: String, password: String): String {
+    require(text.length <= MAX_BACKUP_CHARS) { "Backup file is too large." }
     if (!text.startsWith("MANUL-BACKUP-2:")) return text
     require(password.isNotBlank()) { "Backup password required." }
     val parts = text.removePrefix("MANUL-BACKUP-2:").split(":")
     require(parts.size == 3) { "Damaged backup file." }
+    // Exact salt/IV sizes this format writes; anything else is damaged.
+    require(parts[0].length <= 64 && parts[1].length <= 64) { "Damaged backup file." }
     fun unb64(value: String) = android.util.Base64.decode(value, android.util.Base64.NO_WRAP)
     val spec = javax.crypto.spec.PBEKeySpec(
         password.toCharArray(), unb64(parts[0]), 120_000, 256,
@@ -267,40 +313,58 @@ private fun JSONObject.optNullableLong(key: String): Long? =
     if (isNull(key) || !has(key)) null else optLong(key)
 
 private fun parseBackupJson(text: String): ParsedBackup {
+    require(text.length <= MAX_BACKUP_CHARS) { "Backup file is too large." }
+    fun boundedString(obj: JSONObject, key: String, max: Int): String {
+        val value = obj.optString(key)
+        require(value.length <= max) { "Backup field is too large." }
+        return value
+    }
+    fun boundedArray(root: JSONObject, key: String): JSONArray {
+        val array = root.optJSONArray(key) ?: JSONArray()
+        require(array.length() <= MAX_BACKUP_ENTRIES) { "Backup has too many entries." }
+        return array
+    }
     val root = JSONObject(text)
     require(root.optString("format") == BACKUP_FORMAT) { "Not a Manul settings backup." }
     require(root.optInt("version", 0) in 1..BACKUP_VERSION) { "Unsupported backup version." }
 
     var skipped = 0
+    var skippedInvalid = 0
     val prefs = linkedMapOf<String, Any>()
     val prefsObj = root.optJSONObject("preferences") ?: JSONObject()
+    require(prefsObj.length() <= MAX_BACKUP_PREFERENCES) {
+        "Backup has too many preferences."
+    }
     prefsObj.keys().forEach { key ->
-        if (isSensitiveBackupKey(key)) {
-            skipped++
-        } else {
-            prefsObj.optJSONObject(key)?.let(::decodePreferenceValue)?.let { prefs[key] = it }
+        when {
+            key.length > 200 -> skippedInvalid++
+            isSensitiveBackupKey(key) -> skipped++
+            else -> {
+                val decoded = prefsObj.optJSONObject(key)?.let(::decodePreferenceValue)
+                if (decoded != null) prefs[key] = decoded else skippedInvalid++
+            }
         }
     }
 
     val presets = mutableListOf<AutomationPresetEntity>()
-    val presetsArray = root.optJSONArray("presets") ?: JSONArray()
+    val presetsArray = boundedArray(root, "presets")
     for (i in 0 until presetsArray.length()) {
         val o = presetsArray.getJSONObject(i)
         ScheduledAppPolicy.valueOf(o.optString("appPolicy", "BLOCK_DURING_RANGE"))
         o.optNullableString("homeMode")?.let(ScheduledHomeMode::valueOf)
         presets += AutomationPresetEntity(
             id = o.optLong("id"),
-            name = o.optString("name"),
-            packageNames = o.optString("packageNames"),
+            name = boundedString(o, "name", 200),
+            packageNames = boundedString(o, "packageNames", 50_000),
             appPolicy = o.optString("appPolicy", "BLOCK_DURING_RANGE"),
             homeMode = o.optNullableString("homeMode"),
-            userRestrictions = o.optString("userRestrictions"),
+            userRestrictions = boundedString(o, "userRestrictions", 10_000),
             enabled = o.optBoolean("enabled"),
         )
     }
 
     val schedules = mutableListOf<StoredWeeklySchedule>()
-    val schedulesArray = root.optJSONArray("schedules") ?: JSONArray()
+    val schedulesArray = boundedArray(root, "schedules")
     for (i in 0 until schedulesArray.length()) {
         val o = schedulesArray.getJSONObject(i)
         val daysMask = o.optInt("daysMask")
@@ -309,6 +373,9 @@ private fun parseBackupJson(text: String): ParsedBackup {
         ScheduledAppAction.valueOf(o.optString("appAction", "HIDE"))
         o.optNullableString("homeMode")?.let(ScheduledHomeMode::valueOf)
         val rangesArray = o.optJSONArray("ranges") ?: JSONArray()
+        require(rangesArray.length() <= MAX_BACKUP_RANGES) {
+            "Backup schedule has too many ranges."
+        }
         val ranges = (0 until rangesArray.length()).map { index ->
             val r = rangesArray.getJSONObject(index)
             val start = r.optInt("startMinute")
@@ -319,9 +386,12 @@ private fun parseBackupJson(text: String): ParsedBackup {
             WeeklyScheduleRangeEntity(0, r.optInt("position", index), start, end)
         }
         val appsArray = o.optJSONArray("apps") ?: JSONArray()
+        require(appsArray.length() <= MAX_BACKUP_APPS) {
+            "Backup schedule has too many apps."
+        }
         val apps = (0 until appsArray.length())
             .map { appsArray.optString(it) }
-            .filter(String::isNotBlank).distinct()
+            .filter { it.isNotBlank() && it.length <= 300 }.distinct()
             .map { WeeklyScheduleAppEntity(0, it) }
         val enabled = o.optBoolean("enabled")
         require(!enabled || (daysMask != 0 && ranges.isNotEmpty())) {
@@ -330,7 +400,7 @@ private fun parseBackupJson(text: String): ParsedBackup {
         schedules += StoredWeeklySchedule(
             schedule = WeeklyScheduleEntity(
                 id = 0,
-                name = o.optString("name"),
+                name = boundedString(o, "name", 200),
                 enabled = enabled,
                 daysMask = daysMask,
                 appPolicy = o.optString("appPolicy", "BLOCK_DURING_RANGE"),
@@ -344,15 +414,15 @@ private fun parseBackupJson(text: String): ParsedBackup {
     }
 
     val quotas = mutableListOf<DailyQuotaEntity>()
-    val quotasArray = root.optJSONArray("quotas") ?: JSONArray()
+    val quotasArray = boundedArray(root, "quotas")
     for (i in 0 until quotasArray.length()) {
         val o = quotasArray.getJSONObject(i)
         val minutes = o.optInt("allowanceMinutes")
-        require(minutes > 0) { "Invalid quota duration in backup." }
+        require(minutes in 1..100_000) { "Invalid quota duration in backup." }
         quotas += DailyQuotaEntity(
             id = 0,
-            name = o.optString("name"),
-            packageNames = o.optString("packageNames"),
+            name = boundedString(o, "name", 200),
+            packageNames = boundedString(o, "packageNames", 50_000),
             allowanceMinutes = minutes,
             enabled = o.optBoolean("enabled"),
             windowEnabled = o.optBoolean("windowEnabled"),
@@ -362,7 +432,7 @@ private fun parseBackupJson(text: String): ParsedBackup {
     }
 
     val zones = mutableListOf<GeofenceZoneEntity>()
-    val zonesArray = root.optJSONArray("zones") ?: JSONArray()
+    val zonesArray = boundedArray(root, "zones")
     for (i in 0 until zonesArray.length()) {
         val o = zonesArray.getJSONObject(i)
         val latitude = o.optDouble("latitude")
@@ -372,20 +442,20 @@ private fun parseBackupJson(text: String): ParsedBackup {
         }
         o.optNullableString("homeMode")?.let(ScheduledHomeMode::valueOf)
         zones += GeofenceZoneEntity(
-            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
-            name = o.optString("name"),
+            id = boundedString(o, "id", 200).ifBlank { UUID.randomUUID().toString() },
+            name = boundedString(o, "name", 200),
             latitude = latitude,
             longitude = longitude,
             radiusMeters = ZoneRadiusPolicy.normalize(o.optDouble("radiusMeters", 500.0).toFloat()),
-            packageNames = o.optString("packageNames"),
+            packageNames = boundedString(o, "packageNames", 50_000),
             homeMode = o.optNullableString("homeMode"),
             presetId = o.optNullableLong("presetId"),
             enabled = o.optBoolean("enabled"),
             activeHoursEnabled = o.optBoolean("activeHoursEnabled"),
             activeStartMinute = o.optInt("activeStartMinute", 1320).coerceIn(0, 1439),
             activeEndMinute = o.optInt("activeEndMinute", 420).coerceIn(0, 1439),
-            groupId = o.optString("groupId"),
-            activeRanges = o.optString("activeRanges"),
+            groupId = boundedString(o, "groupId", 200),
+            activeRanges = boundedString(o, "activeRanges", 10_000),
             appPolicy = ScheduledAppPolicy.valueOf(o.optString("appPolicy", "BLOCK_DURING_RANGE")).name,
             appAction = ScheduledAppAction.valueOf(o.optString("appAction", "DISABLE")).name,
             daysMask = o.optInt("daysMask", 127).let { if (it and 127 == 0) 127 else it and 127 },
@@ -393,7 +463,7 @@ private fun parseBackupJson(text: String): ParsedBackup {
     }
     require(zones.map { it.id }.distinct().size == zones.size) { "Duplicate zone id in backup." }
 
-    return ParsedBackup(prefs, schedules, presets, quotas, zones, skipped)
+    return ParsedBackup(prefs, schedules, presets, quotas, zones, skipped, skippedInvalid)
 }
 
 private suspend fun previewBackup(
@@ -415,11 +485,20 @@ private suspend fun previewBackup(
     )
 }
 
+private data class BackupApplyResult(
+    val databaseApplied: Boolean,
+    val preferencesApplied: Boolean,
+    val policyReconciled: Boolean,
+) {
+    val complete: Boolean
+        get() = databaseApplied && preferencesApplied && policyReconciled
+}
+
 private suspend fun applyBackup(
     app: ManulApplication,
     preferences: SharedPreferences,
     parsed: ParsedBackup,
-) {
+): BackupApplyResult {
     app.database.withTransaction {
         app.database.geofenceZoneDao().getAll().forEach { app.database.geofenceZoneDao().delete(it.id) }
         app.database.dailyQuotaDao().getAll().forEach { app.database.dailyQuotaDao().delete(it.id) }
@@ -462,11 +541,20 @@ private suspend fun applyBackup(
             is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
         }
     }
-    check(editor.commit()) { "Could not save restored preferences." }
+    val preferencesApplied = editor.commit()
     // Restored policy must be enforced now, not after a restart, and
     // a crafted file must not leave protections silently weakened:
     // sensitive protection keys were already rejected on import.
-    runCatching { SettingPolicyEnforcementManager.reconcileNow(app) }
+    // A failure in any phase is reported as a partial restore, never
+    // as success: the database transaction above has already landed
+    // by the time preferences are written.
+    val reconciled = preferencesApplied &&
+        runCatching { SettingPolicyEnforcementManager.reconcileNow(app) }.isSuccess
+    return BackupApplyResult(
+        databaseApplied = true,
+        preferencesApplied = preferencesApplied,
+        policyReconciled = reconciled,
+    )
 }
 
 @Composable
@@ -535,7 +623,7 @@ internal fun SettingsBackupSection(
                 val parsed = withContext(Dispatchers.IO) {
                     val stream = context.contentResolver.openInputStream(uri)
                         ?: error(if (hebrew) "לא ניתן לפתוח את הקובץ." else "Could not open the file.")
-                    val text = stream.bufferedReader().use { it.readText() }
+                    val text = stream.use { readBackupTextLimited(it) }
                     // Legacy plain backups are accepted only behind
                     // the fresh admin check done before the picker.
                     parseBackupJson(decryptSettingsBackup(text, backupPassword))
@@ -657,6 +745,16 @@ internal fun SettingsBackupSection(
                             "Quotas: ${preview.currentQuotas} → ${parsed.quotas.size} · Zones: ${preview.currentZones} → ${parsed.zones.size}"
                         },
                     )
+                    if (parsed.skippedInvalidKeys > 0) {
+                        Text(
+                            if (hebrew) {
+                                "דולגו ${parsed.skippedInvalidKeys} הגדרות לא תקינות בקובץ, הן לא ישוחזרו."
+                            } else {
+                                "Skipped ${parsed.skippedInvalidKeys} invalid settings in the file; they will not be restored."
+                            },
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (parsed.skippedSensitiveKeys > 0) {
                         Text(
                             if (hebrew) {
@@ -688,14 +786,30 @@ internal fun SettingsBackupSection(
                         busy = true
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) { applyBackup(app, preferences, parsed) }
+                                val result = withContext(Dispatchers.IO) {
+                                    applyBackup(app, preferences, parsed)
+                                }
                                 ScheduleBoundaryReceiver.requestRefresh(context)
                                 ScheduleBoundaryReceiver.requestForceGeofenceRefresh(context)
                                 pending = null
-                                status = if (hebrew) {
-                                    "השחזור הוחל. ייתכן שיידרש להפעיל מחדש את מנעול כדי שכל ההגדרות ייכנסו לתוקף."
-                                } else {
-                                    "Restore applied. Restarting Manul may be needed for every setting to take effect."
+                                val skipped = parsed.skippedSensitiveKeys +
+                                    parsed.skippedInvalidKeys
+                                status = when {
+                                    result.complete && skipped == 0 -> if (hebrew) {
+                                        "השחזור הוחל. ייתכן שיידרש להפעיל מחדש את מנעול כדי שכל ההגדרות ייכנסו לתוקף."
+                                    } else {
+                                        "Restore applied. Restarting Manul may be needed for every setting to take effect."
+                                    }
+                                    result.complete -> if (hebrew) {
+                                        "השחזור הוחל חלקית: דולגו $skipped הגדרות מהקובץ."
+                                    } else {
+                                        "Restore partially applied: $skipped settings from the file were skipped."
+                                    }
+                                    else -> if (hebrew) {
+                                        "השחזור הוחל חלקית בלבד: לוחות/מכסות/אזורים עודכנו, אבל ההגדרות או אכיפת המדיניות לא הושלמו. הפעל מחדש את מנעול ובדוק את ההגדרות."
+                                    } else {
+                                        "Restore only partially applied: schedules/quotas/zones were updated, but preferences or policy enforcement did not complete. Restart Manul and check the settings."
+                                    }
                                 }
                             } catch (error: Exception) {
                                 fail(error)

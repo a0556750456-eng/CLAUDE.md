@@ -38,10 +38,12 @@ internal fun isCustomRegistrationName(name: String, phoneNames: Set<String>): Bo
 internal fun validSavedRegistrationName(saved: String?, phoneNames: Set<String>): String =
     saved?.trim()?.takeIf { isCustomRegistrationName(it, phoneNames) }.orEmpty()
 
-/** Root Admin pre-approval gate for pairing, restored client-side.
- * The server pieces already exist (device choice from 017,
- * manager_access_requests + decide RPC from 012/015), so no server
- * change is needed: the screen asks before sending a pairing request. */
+/** Root Admin pre-approval gate for pairing. The screen asks before
+ * sending a pairing request, and migration 027 enforces the same rule
+ * server-side (pairing insert policy + approve_pairing_request), so a
+ * modified client cannot skip the Root Admin. An APPROVED request
+ * with no expiry is treated as expired everywhere: approvals are
+ * time-boxed grants, never permanent. */
 internal enum class RootAdminGate {
     /** Device opted out, or the requester is the Root Admin: pair directly. */
     DIRECT_PAIRING,
@@ -62,9 +64,10 @@ internal fun rootAdminGate(
 ): RootAdminGate = when {
     !deviceAllowsRootAdmin || requesterIsRootAdmin -> RootAdminGate.DIRECT_PAIRING
     requestStatus == "APPROVED" &&
-        (requestExpiresAtEpochMs == null || requestExpiresAtEpochMs > nowEpochMs) ->
+        requestExpiresAtEpochMs != null && requestExpiresAtEpochMs > nowEpochMs ->
         RootAdminGate.PAIRING_APPROVED
     requestStatus == "PENDING" -> RootAdminGate.WAIT_ROOT_ADMIN
-    // None, REJECTED, EXPIRED, or an approved-but-expired grant.
+    // None, REJECTED, EXPIRED, an approved-but-expired grant, or an
+    // approval with no expiry at all (fail closed, ask again).
     else -> RootAdminGate.REQUEST_ROOT_ADMIN
 }

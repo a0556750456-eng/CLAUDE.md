@@ -44,19 +44,37 @@ import javax.net.ssl.SSLSocketFactory
  * proxies arbitrary traffic and never opens the rest of the internet.
  */
 internal object PermanentHttps {
-    private val permanentSuffixes = listOf(
-        "supabase.co",
-        "supabase.com",
+    /**
+     * Exact infrastructure hosts only -- never a whole suffix.
+     * "github.com" as a suffix also exempted gist/pages/user-content
+     * subdomains, and "supabase.co" exempted every other customer's
+     * project; both bypassed a fully blocked app and Strict for any
+     * app on the device. The update/management chain needs exactly:
+     * the GitHub API, the release-download entry point and its two
+     * redirect hosts, raw blocklists, and Manul's own configured
+     * Supabase project host (below).
+     */
+    val infrastructureHosts = setOf(
+        "api.github.com",
         "github.com",
-        "githubusercontent.com",
-        "githubassets.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "raw.githubusercontent.com",
+        // Blocklist mirror fallback, Manul's own downloads only.
+        "cdn.jsdelivr.net",
     )
+
+    /** Manul's configured Supabase project host, or null if unset. */
+    fun configuredSupabaseHost(): String? = runCatching {
+        URL(BuildConfig.SUPABASE_URL.trim()).host
+            ?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT)
+            ?.takeIf { it.endsWith(".supabase.co") && it.count { c -> c == '.' } == 2 }
+    }.getOrNull()
 
     fun isPermanentHost(host: String?): Boolean {
         val normalized = host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
-        return permanentSuffixes.any { suffix ->
-            normalized == suffix || normalized.endsWith(".$suffix")
-        }
+        return normalized in infrastructureHosts ||
+            (normalized.isNotEmpty() && normalized == configuredSupabaseHost())
     }
 
     fun open(url: URL): HttpURLConnection =
@@ -328,8 +346,14 @@ internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
         // then one delegate retry (a transient SERVFAIL/reset must
         // not fail the whole check on a working network).
         val attempts = mutableListOf<Pair<String, Throwable>>()
+        // Tunnel up: manual, delegate, then manual once more. The
+        // first manual attempt can fail transiently while the tunnel
+        // is being re-established (protect() returns false for a
+        // session Android already tore down, #193); by the retry the
+        // replacement tunnel is up and protect() works again, while
+        // the delegate in between covers a merely slow resolver.
         val order = if (ManulVpnService.isTunnelActive()) {
-            listOf("manual", "delegate")
+            listOf("manual", "delegate", "manual")
         } else {
             listOf("delegate", "manual", "delegate")
         }
@@ -346,7 +370,11 @@ internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
                     throw error
                 }
                 if (error !is IOException && error !is RuntimeException) throw error
-                attempts += (if (kind == "manual") {
+                attempts += (if (kind == "manual" && index > 0 &&
+                    order.first() == "manual"
+                ) {
+                    "ניסיון ישיר מוגן חוזר (כולל DNS דרך HTTPS)"
+                } else if (kind == "manual") {
                     "ניסיון ישיר מוגן (כולל DNS דרך HTTPS)"
                 } else if (index == 0) {
                     "חיבור רגיל"
@@ -605,7 +633,10 @@ internal object ManualHttpsClient {
             if (!protectSocket(plain)) {
                 throw IOException("אי אפשר להוציא את החיבור מה־VPN המקומי בלי לולאה.")
             }
-            bindNetwork?.bindSocket(plain)
+            // Binding to the physical underlay is belt-and-braces on
+            // top of protect(); a stale underlay (network just lost in
+            // a transition) must not kill an already-protected socket.
+            runCatching { bindNetwork?.bindSocket(plain) }
             plain.connect(InetSocketAddress(address, port), connectTimeoutMillis)
             plain.soTimeout = readTimeoutMillis
             val factory = sslSocketFactory ?: SSLSocketFactory.getDefault() as SSLSocketFactory

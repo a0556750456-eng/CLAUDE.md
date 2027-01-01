@@ -19,6 +19,76 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import android.widget.TextView
 
+/**
+ * Iterative, bounded depth-first traversal. Accessibility trees come
+ * from other apps and can be arbitrarily deep/wide (a hostile or buggy
+ * WebView tree overflowed the recursive walk, and StackOverflowError
+ * is an Error the event handler's Exception catch cannot contain, so
+ * the whole guard service died). No recursion here: depth and total
+ * node count are hard-capped, [children] receives the remaining node
+ * budget so it never materializes more nodes than will be visited,
+ * and [onExit] runs for every entered node (including on failure) so
+ * callers can recycle exactly what they obtained.
+ */
+internal fun <T> boundedDepthFirst(
+    root: T,
+    maxDepth: Int,
+    maxNodes: Int,
+    children: (node: T, depth: Int, remainingNodes: Int) -> List<T>,
+    action: (node: T, depth: Int) -> Unit,
+    onExit: (node: T, depth: Int) -> Unit = { _, _ -> },
+) {
+    require(maxDepth >= 0 && maxNodes > 0)
+    class Frame(val node: T, val depth: Int) {
+        var kids: List<T>? = null
+        var nextChild = 0
+    }
+    val stack = ArrayDeque<Frame>()
+    var visited = 0
+    fun enter(node: T, depth: Int) {
+        visited++
+        stack.addLast(Frame(node, depth))
+        action(node, depth)
+    }
+    try {
+        enter(root, 0)
+        while (stack.isNotEmpty()) {
+            val frame = stack.last()
+            val kids = frame.kids ?: run {
+                val remaining = maxNodes - visited
+                val found = if (frame.depth >= maxDepth || remaining <= 0) {
+                    emptyList()
+                } else {
+                    children(frame.node, frame.depth, remaining)
+                }
+                // Defensive: a children provider that over-delivers
+                // must not leak the excess nodes.
+                if (found.size > remaining) {
+                    found.drop(remaining.coerceAtLeast(0)).forEach { extra ->
+                        runCatching { onExit(extra, frame.depth + 1) }
+                    }
+                    found.take(remaining.coerceAtLeast(0))
+                } else {
+                    found
+                }.also { frame.kids = it }
+            }
+            if (frame.nextChild < kids.size) {
+                val child = kids[frame.nextChild++]
+                enter(child, frame.depth + 1)
+            } else {
+                stack.removeLast()
+                onExit(frame.node, frame.depth)
+            }
+        }
+    } catch (error: Throwable) {
+        while (stack.isNotEmpty()) {
+            val frame = stack.removeLast()
+            runCatching { onExit(frame.node, frame.depth) }
+        }
+        throw error
+    }
+}
+
 object ParentalControlPreferences {
     const val WHATSAPP_FILTER = "parental_whatsapp_filter"
     const val WHATSAPP_CHANNELS = "stage7_whatsapp_channels"
@@ -82,6 +152,10 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // Rebinds call this again on the same instance: unregister
+        // from the previous preferences first so the listener is
+        // registered exactly once and never leaks onto a stale store.
+        preferences?.unregisterOnSharedPreferenceChangeListener(preferenceListener)
         preferences = (application as ManulApplication).securePreferences.also {
             it.registerOnSharedPreferenceChangeListener(preferenceListener)
         }
@@ -97,6 +171,11 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         // guard service and with it all enforcement.
         try {
             handleAccessibilityEvent(event)
+        } catch (error: StackOverflowError) {
+            // Defense in depth: tree walks are bounded, but a stack
+            // overflow anywhere in event handling must not kill the
+            // guard service and every protection with it.
+            android.util.Log.e("ManulGuard", "Accessibility event overflowed", error)
         } catch (error: Exception) {
             android.util.Log.e("ManulGuard", "Accessibility event failed", error)
             runCatching {
@@ -155,8 +234,19 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        // Unbind without destroy must not leave the listener (and the
+        // overlay it refreshes) alive on a dead service instance.
+        preferences?.unregisterOnSharedPreferenceChangeListener(preferenceListener)
+        kioskEdgeOverlay?.destroy()
+        kioskEdgeOverlay = null
+        dismissOverlay()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         preferences?.unregisterOnSharedPreferenceChangeListener(preferenceListener)
+        preferences = null
         kioskEdgeOverlay?.destroy()
         kioskEdgeOverlay = null
         dismissOverlay()
@@ -781,31 +871,45 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
     }
 
     private fun visitNodes(root: AccessibilityNodeInfo, action: (AccessibilityNodeInfo) -> Unit) {
-        action(root)
-        for (index in 0 until root.childCount) {
-            root.getChild(index)?.let { child ->
-                visitNodes(child, action)
-                child.recycle()
-            }
-        }
+        // Bounded iterative walk: a deep/wide tree from another app
+        // must never overflow the stack or exhaust memory and kill
+        // the guard service. The root stays owned by the caller;
+        // every obtained child is recycled on exit, even on failure.
+        boundedDepthFirst(
+            root = root,
+            maxDepth = MAX_TREE_DEPTH,
+            maxNodes = MAX_TREE_NODES,
+            children = { node, _, remaining ->
+                buildList {
+                    val count = minOf(node.childCount, remaining, MAX_CHILDREN_PER_NODE)
+                    for (index in 0 until count) {
+                        node.getChild(index)?.let(::add)
+                    }
+                }
+            },
+            action = { node, _ -> action(node) },
+            onExit = { node, depth -> if (depth > 0) node.recycle() },
+        )
     }
 
     private fun clickChatsTab(root: AccessibilityNodeInfo): Boolean {
         var clicked = false
         visitNodes(root) { node ->
             if (!clicked && nodeText(node).any { text -> chatsTabLabels.any { text.matchesControlLabel(it) } }) {
+                // Bounded ancestor climb: a cyclic/deep parent chain
+                // from another app must not loop forever.
                 var candidate: AccessibilityNodeInfo? = node
-                while (candidate != null && !clicked) {
-                    if (candidate.isClickable) clicked = candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    if (clicked) {
-                        if (candidate !== node) candidate.recycle()
-                        candidate = null
-                    } else {
-                        val parent = candidate.parent
-                        if (candidate !== node) candidate.recycle()
-                        candidate = parent
+                var ancestorDepth = 0
+                while (candidate != null && !clicked && ancestorDepth < MAX_ANCESTOR_DEPTH) {
+                    ancestorDepth++
+                    if (candidate.isClickable) {
+                        clicked = candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     }
+                    val current = candidate
+                    candidate = if (clicked) null else current.parent
+                    if (current !== node) current.recycle()
                 }
+                if (candidate != null && candidate !== node) candidate.recycle()
             }
         }
         return clicked
@@ -908,6 +1012,11 @@ abstract class ManulGuardAccessibilityService : AccessibilityService() {
         const val SYSTEM_UI_PACKAGE = "com.android.systemui"
         const val SETTINGS_INTELLIGENCE_PACKAGE = "com.android.settings.intelligence"
         const val BLOCK_DEBOUNCE_MS = 1_500L
+        // Accessibility-tree walk bounds (see boundedDepthFirst).
+        const val MAX_TREE_DEPTH = 64
+        const val MAX_TREE_NODES = 2_500
+        const val MAX_CHILDREN_PER_NODE = 500
+        const val MAX_ANCESTOR_DEPTH = 32
         const val OVERLAY_DURATION_MS = 2_000L
         val settingsPackages = setOf(
             "com.android.settings",

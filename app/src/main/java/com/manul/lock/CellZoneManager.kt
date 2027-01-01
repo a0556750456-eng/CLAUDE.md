@@ -32,6 +32,25 @@ internal object CellZoneManager {
         capturedCells.isNotEmpty() && currentCells.isNotEmpty() &&
             capturedCells.none { it in currentCells }
 
+    /**
+     * What an editor save may do to the captured cells: never capture
+     * the cells visible at edit time (editing the home zone from
+     * work saved work cells, which then "proved" a drastic exit at
+     * home). Capture happens only on GPS-proven presence. An
+     * unchanged fence keeps its capture; a changed/new fence clears
+     * it for recapture on the next proven entry; turning cellular
+     * off clears it.
+     */
+    fun capturedCellsOnSave(
+        existingCells: Set<String>,
+        cellularEnabled: Boolean,
+        fenceChanged: Boolean,
+    ): Set<String> = when {
+        !cellularEnabled -> emptySet()
+        fenceChanged -> emptySet()
+        else -> existingCells
+    }
+
     fun currentCells(context: Context): Set<String> {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return emptySet()
         val tm = context.getSystemService(TelephonyManager::class.java) ?: return emptySet()
@@ -41,9 +60,22 @@ internal object CellZoneManager {
                 is CellInfoLte -> info.cellIdentity.let { "lte:${it.mccString}:${it.mncString}:${it.tac}:${it.ci}" }
                 is CellInfoGsm -> info.cellIdentity.let { "gsm:${it.mccString}:${it.mncString}:${it.lac}:${it.cid}" }
                 is CellInfoWcdma -> info.cellIdentity.let { "wcdma:${it.mccString}:${it.mncString}:${it.lac}:${it.cid}" }
-                is CellInfoNr -> (info.cellIdentity as? android.telephony.CellIdentityNr)?.let { "nr:${it.mccString}:${it.mncString}:${it.tac}:${it.nci}" }
-                else -> null
+                else -> nrCellId(info)
             }
         }.toSet()
+    }
+
+    /**
+     * CellInfoNr exists only from API 29. The instanceof itself loads
+     * the class, so it lives in this separate method that is only
+     * entered on API 29+: below that, touching the class threw
+     * NoClassDefFoundError (an Error, not caught by the receivers'
+     * Exception handlers) and killed the location path.
+     */
+    private fun nrCellId(info: android.telephony.CellInfo): String? {
+        if (android.os.Build.VERSION.SDK_INT < 29) return null
+        val nr = info as? CellInfoNr ?: return null
+        return (nr.cellIdentity as? android.telephony.CellIdentityNr)
+            ?.let { "nr:${it.mccString}:${it.mncString}:${it.tac}:${it.nci}" }
     }
 }

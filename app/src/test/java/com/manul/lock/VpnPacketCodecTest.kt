@@ -51,6 +51,22 @@ class VpnPacketCodecTest {
     }
 
     @Test
+    fun truncatedResponseAndTcpFramingAreRecognized() {
+        val response = VpnPacketCodec.dnsResponse(dnsQuery, dnsQuery.size, 0)
+        org.junit.Assert.assertFalse(VpnPacketCodec.isTruncatedDnsResponse(response))
+        val truncated = response.copyOf()
+        VpnPacketCodec.writeU16(
+            truncated, 2, VpnPacketCodec.readU16(truncated, 2) or 0x0200,
+        )
+        org.junit.Assert.assertTrue(VpnPacketCodec.isTruncatedDnsResponse(truncated))
+        org.junit.Assert.assertFalse(VpnPacketCodec.isTruncatedDnsResponse(byteArrayOf(1, 2)))
+
+        val frame = VpnPacketCodec.dnsTcpFrame(dnsQuery)
+        assertEquals(dnsQuery.size, VpnPacketCodec.readU16(frame, 0))
+        assertArrayEquals(dnsQuery, frame.copyOfRange(2, frame.size))
+    }
+
+    @Test
     fun nxdomainHasOriginalQuestionAndNoAnswers() {
         val response = VpnPacketCodec.dnsResponse(dnsQuery, dnsQuery.size, 3)
         assertEquals(0x1234, VpnPacketCodec.readU16(response, 0))

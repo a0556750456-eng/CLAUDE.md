@@ -185,12 +185,20 @@ internal data class PocoLauncherState(
 }
 
 internal object PocoLauncherModel {
+    /** Hard bounds for stored/restored layouts: a damaged or crafted
+     *  backup must never hang Home with a huge page count or item list. */
+    const val MAX_PAGE = 99
+    const val MAX_ITEMS = 2_000
+    const val MAX_LAYOUT_CHARS = 2_000_000
+
     fun canPlace(
         state: PocoLauncherState,
         candidate: PocoLauncherItem,
         ignoreId: String? = candidate.id,
     ): Boolean {
-        if (candidate.page < 0 || candidate.row < 0 || candidate.column < 0) return false
+        if (candidate.page < 0 || candidate.page > MAX_PAGE ||
+            candidate.row < 0 || candidate.column < 0
+        ) return false
         if (candidate.spanX < 1 || candidate.spanY < 1) return false
         val maxColumns = when (candidate.surface) {
             PocoSurface.HOME -> state.grid.columns
@@ -202,8 +210,11 @@ internal object PocoLauncherModel {
             PocoSurface.DOCK -> 1
             PocoSurface.FOLDER -> 6
         }
-        if (candidate.column + candidate.spanX > maxColumns) return false
-        if (candidate.row + candidate.spanY > maxRows) return false
+        // Compare before adding: a crafted span near Int.MAX_VALUE
+        // would overflow the sum and slip past, then occupiedCells
+        // would try to build an unbounded cell set.
+        if (candidate.spanX > maxColumns || candidate.column > maxColumns - candidate.spanX) return false
+        if (candidate.spanY > maxRows || candidate.row > maxRows - candidate.spanY) return false
         val cells = candidate.occupiedCells
         return state.items.none { other ->
             other.id != ignoreId &&
@@ -438,6 +449,316 @@ internal object PocoLauncherModel {
     }
 
     /**
+     * Move an existing item to the DISPLAY cell it was dropped on.
+     * With hidden items the display is compacted, so the display cell
+     * is not the stored cell: looking the occupant up in stored cells
+     * (or reordering a list that includes a widget, which
+     * [reorderVisibleHome] rejects) made drops land in the wrong cell
+     * or fail outright. Candidates -- swap with the visible occupant,
+     * move to a free stored cell (other items untouched), reorder the
+     * visible 1x1 sequence around reserved hidden/widget cells -- are
+     * each simulated through [pocoDisplayLayout] and the first one
+     * that lands exactly on the target display cell wins; otherwise
+     * the closest landing is used instead of silently doing nothing.
+     * Hidden records are never moved, so unhiding still restores the
+     * exact arrangement.
+     */
+    fun moveHomeItemToDisplayCell(
+        state: PocoLauncherState,
+        itemId: String,
+        logicalPage: Int,
+        displayPage: Int,
+        hiddenItemIds: Set<String>,
+        columns: Int,
+        rows: Int,
+        targetRow: Int,
+        targetColumn: Int,
+    ): PocoLauncherState? {
+        val item = state.item(itemId) ?: return null
+        if (itemId in hiddenItemIds) return null
+        val layout = pocoDisplayLayout(state, columns, rows, hiddenItemIds)
+        val current = layout.placements[itemId]
+        if (current != null && current.page == displayPage &&
+            current.row == targetRow && current.column == targetColumn
+        ) return state
+        val candidates = mutableListOf<PocoLauncherState>()
+        val occupant = layout.placements.values.firstOrNull { placement ->
+            placement.itemId != itemId && placement.page == displayPage &&
+                targetRow in placement.row until placement.row + placement.spanY &&
+                targetColumn in placement.column until placement.column + placement.spanX
+        }?.let { state.item(it.itemId) }
+        if (occupant != null) swap(state, itemId, occupant.id)?.let(candidates::add)
+        // Free stored cells on the target page, nearest first.
+        val storedCells = (0..state.grid.rows - item.spanY).flatMap { row ->
+            (0..state.grid.columns - item.spanX).map { column -> row to column }
+        }.sortedBy { (row, column) ->
+            kotlin.math.abs(row - targetRow) + kotlin.math.abs(column - targetColumn)
+        }
+        for ((row, column) in storedCells) {
+            move(state, itemId, logicalPage, row, column, PocoSurface.HOME)
+                ?.let(candidates::add)
+        }
+        if (item.surface == PocoSurface.HOME && item.page == logicalPage &&
+            item.spanX == 1 && item.spanY == 1
+        ) {
+            val sequence = visibleHomeSequence(state, layout, logicalPage, hiddenItemIds)
+            val without = sequence - itemId
+            for (insertAt in 0..without.size) {
+                val reordered = without.toMutableList().apply { add(insertAt, itemId) }
+                reorderVisibleHome(state, logicalPage, reordered)?.let(candidates::add)
+            }
+        }
+        return bestDisplayCandidate(
+            candidates, itemId, displayPage, hiddenItemIds, columns, rows,
+            targetRow, targetColumn,
+        )
+    }
+
+    /**
+     * Drawer twin of [moveHomeItemToDisplayCell] for an app that is
+     * not on Home yet. Returns null only when the target page has no
+     * free stored cell and no visible occupant to spill -- adding
+     * there would have to steal a hidden app's reserved cell and
+     * break its exact return, so the caller must say so instead of
+     * placing the app somewhere else silently.
+     */
+    fun addHomeItemAtDisplayCell(
+        state: PocoLauncherState,
+        item: PocoLauncherItem,
+        logicalPage: Int,
+        displayPage: Int,
+        hiddenItemIds: Set<String>,
+        columns: Int,
+        rows: Int,
+        targetRow: Int,
+        targetColumn: Int,
+    ): PocoLauncherState? {
+        if (state.item(item.id) != null) return null
+        val layout = pocoDisplayLayout(state, columns, rows, hiddenItemIds)
+        val candidates = mutableListOf<PocoLauncherState>()
+        val occupant = layout.placements.values.firstOrNull { placement ->
+            placement.page == displayPage &&
+                targetRow in placement.row until placement.row + placement.spanY &&
+                targetColumn in placement.column until placement.column + placement.spanX
+        }?.let { state.item(it.itemId) }
+        val bases = mutableListOf<PocoLauncherState>()
+        if (occupant != null && occupant.surface == PocoSurface.HOME) {
+            val free = firstFreeCell(state, PocoSurface.HOME, preferredPage = logicalPage)
+            val movedOccupant = free?.let {
+                move(state, occupant.id, it.first, it.second, it.third, PocoSurface.HOME)
+            }
+            if (movedOccupant != null) {
+                add(
+                    movedOccupant,
+                    item.copy(
+                        surface = PocoSurface.HOME, page = occupant.page,
+                        row = occupant.row, column = occupant.column, folderId = null,
+                    ),
+                )?.let(bases::add)
+            }
+        }
+        val storedCells = (0..state.grid.rows - item.spanY).flatMap { row ->
+            (0..state.grid.columns - item.spanX).map { column -> row to column }
+        }.sortedBy { (row, column) ->
+            kotlin.math.abs(row - targetRow) + kotlin.math.abs(column - targetColumn)
+        }
+        for ((row, column) in storedCells) {
+            add(
+                state,
+                item.copy(
+                    surface = PocoSurface.HOME, page = logicalPage,
+                    row = row, column = column, folderId = null,
+                ),
+            )?.let(bases::add)
+        }
+        if (bases.isEmpty()) return null
+        candidates += bases
+        // Reordering the visible sequence (new item included) around
+        // the reserved hidden/widget cells reaches display cells that
+        // no single free stored cell maps to under compaction.
+        if (item.spanX == 1 && item.spanY == 1) {
+            for (base in bases) {
+                val baseLayout = pocoDisplayLayout(base, columns, rows, hiddenItemIds)
+                val sequence = visibleHomeSequence(base, baseLayout, logicalPage, hiddenItemIds)
+                if (item.id !in sequence) continue
+                val without = sequence - item.id
+                for (insertAt in 0..without.size) {
+                    val reordered = without.toMutableList().apply { add(insertAt, item.id) }
+                    reorderVisibleHome(base, logicalPage, reordered)?.let(candidates::add)
+                }
+            }
+        }
+        return bestDisplayCandidate(
+            candidates, item.id, displayPage, hiddenItemIds, columns, rows,
+            targetRow, targetColumn,
+        )
+    }
+
+    /** Visible 1x1 Home ids of one logical page, in display order. */
+    private fun visibleHomeSequence(
+        state: PocoLauncherState,
+        layout: PocoDisplayLayout,
+        logicalPage: Int,
+        hiddenItemIds: Set<String>,
+    ): List<String> = layout.placements.values
+        .filter { placement ->
+            layout.displayPageLogicalPages.getOrElse(placement.page) { -1 } == logicalPage
+        }
+        .sortedWith(compareBy({ it.page }, { it.row }, { it.column }))
+        .map { it.itemId }
+        .filter { id ->
+            val item = state.item(id)
+            item != null && id !in hiddenItemIds && item.spanX == 1 && item.spanY == 1
+        }
+
+    private fun bestDisplayCandidate(
+        candidates: List<PocoLauncherState>,
+        itemId: String,
+        displayPage: Int,
+        hiddenItemIds: Set<String>,
+        columns: Int,
+        rows: Int,
+        targetRow: Int,
+        targetColumn: Int,
+    ): PocoLauncherState? {
+        var best: PocoLauncherState? = null
+        var bestScore = Int.MAX_VALUE
+        for (candidate in candidates) {
+            val placement = pocoDisplayLayout(candidate, columns, rows, hiddenItemIds)
+                .placements[itemId] ?: continue
+            val score = kotlin.math.abs(placement.page - displayPage) * 1_000 +
+                kotlin.math.abs(placement.row - targetRow) +
+                kotlin.math.abs(placement.column - targetColumn)
+            if (score == 0) return candidate
+            if (score < bestScore) {
+                bestScore = score
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    /**
+     * Dock twin: [targetColumn] is the DISPLAY slot (visible dock
+     * items compact around hidden ones), not a stored column.
+     */
+    fun moveDockItemToDisplayColumn(
+        state: PocoLauncherState,
+        itemId: String,
+        hiddenItemIds: Set<String>,
+        targetColumn: Int,
+    ): PocoLauncherState? {
+        val item = state.item(itemId) ?: return null
+        if (itemId in hiddenItemIds) return null
+        val candidates = mutableListOf<PocoLauncherState>()
+        val visible = state.dockItems().filter { it.id !in hiddenItemIds }
+        val dockCompacted = state.dockItems().any { it.id in hiddenItemIds }
+        val occupantAtTarget = if (dockCompacted) {
+            visible.getOrNull(targetColumn)
+        } else {
+            state.dockItems().firstOrNull { it.column == targetColumn }
+        }
+        occupantAtTarget?.takeIf { it.id != itemId }?.let { occupant ->
+            swap(state, itemId, occupant.id)?.let(candidates::add)
+        }
+        for (column in 0 until state.grid.dockColumns) {
+            move(state, itemId, 0, 0, column, PocoSurface.DOCK)?.let(candidates::add)
+        }
+        if (item.surface == PocoSurface.DOCK) {
+            val without = visible.map { it.id } - itemId
+            for (insertAt in 0..without.size) {
+                val reordered = without.toMutableList().apply { add(insertAt, itemId) }
+                reorderVisibleDock(state, reordered)?.let(candidates::add)
+            }
+        }
+        return bestDockCandidate(candidates, itemId, hiddenItemIds, targetColumn)
+    }
+
+    /** Drawer-to-dock twin of [moveDockItemToDisplayColumn]. */
+    fun addDockItemAtDisplayColumn(
+        state: PocoLauncherState,
+        item: PocoLauncherItem,
+        hiddenItemIds: Set<String>,
+        targetColumn: Int,
+    ): PocoLauncherState? {
+        if (state.item(item.id) != null) return null
+        val candidates = mutableListOf<PocoLauncherState>()
+        val visible = state.dockItems().filter { it.id !in hiddenItemIds }
+        val occupant = if (state.dockItems().any { it.id in hiddenItemIds }) {
+            visible.getOrNull(targetColumn)
+        } else {
+            state.dockItems().firstOrNull { it.column == targetColumn }
+        }
+        val bases = mutableListOf<PocoLauncherState>()
+        if (occupant != null) {
+            val free = firstFreeCell(state, PocoSurface.HOME)
+            val movedOccupant = free?.let {
+                move(state, occupant.id, it.first, it.second, it.third, PocoSurface.HOME)
+            }
+            if (movedOccupant != null) {
+                add(
+                    movedOccupant,
+                    item.copy(
+                        surface = PocoSurface.DOCK, page = 0, row = 0,
+                        column = occupant.column, folderId = null,
+                    ),
+                )?.let(bases::add)
+            }
+        }
+        for (column in 0 until state.grid.dockColumns) {
+            add(
+                state,
+                item.copy(
+                    surface = PocoSurface.DOCK, page = 0, row = 0,
+                    column = column, folderId = null,
+                ),
+            )?.let(bases::add)
+        }
+        if (bases.isEmpty()) return null
+        candidates += bases
+        for (base in bases) {
+            val sequence = base.dockItems().filter { it.id !in hiddenItemIds }.map { it.id }
+            val without = sequence - item.id
+            for (insertAt in 0..without.size) {
+                val reordered = without.toMutableList().apply { add(insertAt, item.id) }
+                reorderVisibleDock(base, reordered)?.let(candidates::add)
+            }
+        }
+        return bestDockCandidate(candidates, item.id, hiddenItemIds, targetColumn)
+    }
+
+    private fun bestDockCandidate(
+        candidates: List<PocoLauncherState>,
+        itemId: String,
+        hiddenItemIds: Set<String>,
+        targetColumn: Int,
+    ): PocoLauncherState? {
+        var best: PocoLauncherState? = null
+        var bestScore = Int.MAX_VALUE
+        for (candidate in candidates) {
+            val dock = candidate.dockItems()
+            val placed = dock.firstOrNull { it.id == itemId } ?: continue
+            // With a hidden dock item the visible ones compact, so the
+            // display slot is the visible index. Without one, gaps are
+            // real and the display slot is the stored column itself.
+            val displayColumn = if (dock.any { it.id in hiddenItemIds }) {
+                dock.filter { it.id !in hiddenItemIds }
+                    .indexOfFirst { it.id == itemId }
+            } else {
+                placed.column
+            }
+            if (displayColumn < 0) continue
+            val score = kotlin.math.abs(displayColumn - targetColumn)
+            if (score == 0) return candidate
+            if (score < bestScore) {
+                bestScore = score
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    /**
      * Explicit "arrange icons" / shake-to-fill: compact Home items in
      * stable reading order, first-fit, keeping spans and widget ids.
      * This runs only when the user asks; blocking never compacts.
@@ -450,7 +771,21 @@ internal object PocoLauncherModel {
             pageCount = 1,
         )
         for (item in home) {
-            next = addAtFirstFree(next, item.copy(page = 0, row = 0, column = 0)) ?: next
+            // Never silently drop an item: a widget wider/taller than
+            // the current grid is clamped to the grid so it can be
+            // placed, and if placement still fails the original
+            // record is kept (display spill shows it) instead of
+            // vanishing from Home.
+            val fitted = item.copy(
+                page = 0, row = 0, column = 0,
+                spanX = item.spanX.coerceIn(1, state.grid.columns),
+                spanY = item.spanY.coerceIn(1, state.grid.rows),
+            )
+            next = addAtFirstFree(next, fitted)
+                ?: next.copy(
+                    items = next.items + item,
+                    pageCount = maxOf(next.pageCount, item.page + 1),
+                )
         }
         return next.copy(defaultPage = state.defaultPage.coerceIn(0, next.pageCount - 1))
     }
@@ -475,13 +810,129 @@ internal object PocoLauncherModel {
                 spanY = if (item.surface == PocoSurface.DOCK) 1 else minOf(item.spanY, grid.rows),
                 row = if (item.surface == PocoSurface.DOCK) 0 else item.row,
             )
-            next = if (canPlace(next, clamped, ignoreId = null)) {
-                add(next, clamped) ?: next
-            } else {
-                addAtFirstFree(next, clamped) ?: next
+            next = when {
+                canPlace(next, clamped, ignoreId = null) -> add(next, clamped) ?: next
+                else -> addAtFirstFree(next, clamped)
+                    // A dock that shrank (or a full folder) has no
+                    // overflow page of its own: the item spills to a
+                    // Home page instead of being silently deleted.
+                    ?: (if (clamped.surface != PocoSurface.HOME) {
+                        addAtFirstFree(
+                            next,
+                            clamped.copy(
+                                surface = PocoSurface.HOME, folderId = null,
+                                page = 0, row = 0, column = 0,
+                                spanX = clamped.spanX.coerceIn(1, grid.columns),
+                                spanY = clamped.spanY.coerceIn(1, grid.rows),
+                            ),
+                        )
+                    } else null)
+                    // Last resort: keep the record. Losing an app or
+                    // widget silently is worse than a display spill.
+                    ?: next.copy(
+                        items = next.items + clamped,
+                        pageCount = maxOf(
+                            next.pageCount,
+                            if (clamped.surface == PocoSurface.HOME) clamped.page + 1 else 1,
+                        ),
+                    )
             }
         }
-        return next.copy(defaultPage = state.defaultPage.coerceIn(0, next.pageCount - 1))
+        // Folder member lists must match the records that actually
+        // stayed in each folder (a spilled member is no longer inside).
+        val cleaned = next.copy(items = next.items.map { item ->
+            if (item.kind == PocoItemKind.FOLDER) {
+                item.copy(members = next.folderItems(item.id).mapNotNull { it.packageName })
+            } else item
+        })
+        return cleaned.copy(defaultPage = state.defaultPage.coerceIn(0, cleaned.pageCount - 1))
+    }
+
+    /**
+     * Delete one Home page. Its items go with it -- including the
+     * member records of any folder that sat on the page, which used
+     * to survive as orphans and then block re-adding those apps
+     * anywhere. Later pages shift down and the default page follows
+     * its content. Widget ids on the page are the caller's to delete
+     * from the widget host before persisting.
+     */
+    fun deletePage(state: PocoLauncherState, page: Int): PocoLauncherState {
+        if (state.pageCount <= 1 || page !in 0 until state.pageCount) return state
+        val deletedFolderIds = state.items
+            .filter { it.surface == PocoSurface.HOME && it.page == page && it.kind == PocoItemKind.FOLDER }
+            .map { it.id }.toSet()
+        val items = state.items.mapNotNull { item ->
+            when {
+                item.surface == PocoSurface.FOLDER && item.folderId in deletedFolderIds -> null
+                item.surface != PocoSurface.HOME -> item
+                item.page == page -> null
+                item.page > page -> item.copy(page = item.page - 1)
+                else -> item
+            }
+        }
+        return state.copy(
+            items = items,
+            pageCount = maxOf(1, state.pageCount - 1),
+            defaultPage = when {
+                state.defaultPage > page -> state.defaultPage - 1
+                state.defaultPage == page ->
+                    page.coerceAtMost(maxOf(0, state.pageCount - 2))
+                else -> state.defaultPage
+            },
+        )
+    }
+
+    /**
+     * Add apps to a folder, moving them from wherever they are (Home,
+     * dock or another folder) instead of silently doing nothing when
+     * the app already had a Home record. An app already in this
+     * folder, or one that does not fit because the folder is full,
+     * keeps its current place. The folder's member list is refreshed
+     * from the actual records, and a source folder left with one app
+     * cancels itself exactly as in [removeFolderMember].
+     */
+    fun addAppsToFolder(
+        state: PocoLauncherState,
+        folderId: String,
+        packages: List<String>,
+    ): PocoLauncherState {
+        if (state.item(folderId)?.kind != PocoItemKind.FOLDER) return state
+        var next = state
+        for (pkg in packages.distinct()) {
+            if (next.folderItems(folderId).any { it.packageName == pkg }) continue
+            // Folder capacity first: never evict the app from its
+            // current place for a folder it cannot enter.
+            if (firstFreeCell(next, PocoSurface.FOLDER, folderId = folderId) == null) continue
+            val existing = next.items.firstOrNull {
+                it.kind == PocoItemKind.APP && it.packageName == pkg
+            }
+            val title = existing?.title.orEmpty()
+            val order = existing?.order ?: next.items.size
+            if (existing != null) {
+                next = if (existing.surface == PocoSurface.FOLDER) {
+                    removeFolderMember(next, existing.id)
+                } else {
+                    remove(next, existing.id)
+                }
+                // Removing the source folder's member may have
+                // cancelled that folder and restored its last app;
+                // the moved app itself is gone from records now.
+                if (next.item(folderId) == null) return next
+            }
+            next = addAtFirstFree(
+                next,
+                PocoLauncherItem(
+                    id = "folder-app:$folderId:$pkg", kind = PocoItemKind.APP,
+                    surface = PocoSurface.FOLDER, folderId = folderId,
+                    packageName = pkg, title = title, order = order,
+                ),
+            ) ?: next
+        }
+        return next.copy(items = next.items.map { item ->
+            if (item.id == folderId) {
+                item.copy(members = next.folderItems(folderId).mapNotNull { it.packageName })
+            } else item
+        })
     }
 
     fun seedFromLegacy(
@@ -604,7 +1055,7 @@ internal object PocoLauncherModel {
     }
 
     fun decode(raw: String?): PocoLauncherState? {
-        if (raw.isNullOrBlank()) return null
+        if (raw.isNullOrBlank() || raw.length > MAX_LAYOUT_CHARS) return null
         return runCatching {
             val root = JSONObject(raw)
             val grid = PocoGridSpec(
@@ -613,10 +1064,16 @@ internal object PocoLauncherModel {
                 dockColumns = root.optInt("dockColumns", 5).coerceIn(4, 6),
             )
             val array = root.optJSONArray("items") ?: JSONArray()
+            // Bounded counts/sizes: a damaged or crafted backup must
+            // not hang or OOM Home (huge pageCount alone used to make
+            // the display layout loop over every claimed page).
+            require(array.length() <= MAX_ITEMS) { "Layout has too many items." }
+            fun bounded(value: String, max: Int): String? =
+                value.takeIf { it.isNotBlank() && it != "null" }?.take(max)
             val items = buildList {
                 for (index in 0 until array.length()) {
                     val obj = array.optJSONObject(index) ?: continue
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val id = bounded(obj.optString("id"), 300) ?: continue
                     val kind = runCatching { PocoItemKind.valueOf(obj.optString("kind")) }
                         .getOrDefault(PocoItemKind.APP)
                     val surface = runCatching { PocoSurface.valueOf(obj.optString("surface")) }
@@ -627,23 +1084,24 @@ internal object PocoLauncherModel {
                             id = id,
                             kind = kind,
                             surface = surface,
-                            page = obj.optInt("page", 0).coerceAtLeast(0),
-                            row = obj.optInt("row", 0).coerceAtLeast(0),
-                            column = obj.optInt("column", 0).coerceAtLeast(0),
-                            spanX = obj.optInt("spanX", 1).coerceAtLeast(1),
-                            spanY = obj.optInt("spanY", 1).coerceAtLeast(1),
-                            packageName = obj.optString("packageName").takeIf { it.isNotBlank() && it != "null" },
-                            component = obj.optString("component").takeIf { it.isNotBlank() && it != "null" },
-                            title = obj.optString("title"),
-                            folderId = obj.optString("folderId").takeIf { it.isNotBlank() && it != "null" },
-                            members = List(membersArray.length()) { membersArray.optString(it) }
-                                .filter { it.isNotBlank() },
+                            page = obj.optInt("page", 0).coerceIn(0, MAX_PAGE),
+                            row = obj.optInt("row", 0).coerceIn(0, 20),
+                            column = obj.optInt("column", 0).coerceIn(0, 20),
+                            spanX = obj.optInt("spanX", 1).coerceIn(1, 6),
+                            spanY = obj.optInt("spanY", 1).coerceIn(1, 9),
+                            packageName = bounded(obj.optString("packageName"), 300),
+                            component = bounded(obj.optString("component"), 500),
+                            title = obj.optString("title").take(200),
+                            folderId = bounded(obj.optString("folderId"), 300),
+                            members = List(minOf(membersArray.length(), 100)) {
+                                membersArray.optString(it)
+                            }.mapNotNull { bounded(it, 300) }.distinct(),
                             widgetId = if (obj.has("widgetId") && !obj.isNull("widgetId")) obj.optInt("widgetId") else null,
-                            widgetProvider = obj.optString("widgetProvider").takeIf { it.isNotBlank() && it != "null" },
-                            widgetOptions = obj.optString("widgetOptions"),
-                            shortcutId = obj.optString("shortcutId").takeIf { it.isNotBlank() && it != "null" },
-                            url = obj.optString("url").takeIf { it.isNotBlank() && it != "null" },
-                            order = obj.optInt("order", index),
+                            widgetProvider = bounded(obj.optString("widgetProvider"), 500),
+                            widgetOptions = obj.optString("widgetOptions").take(2_000),
+                            shortcutId = bounded(obj.optString("shortcutId"), 500),
+                            url = bounded(obj.optString("url"), 2_000),
+                            order = obj.optInt("order", index).coerceIn(-100_000, 100_000),
                         ),
                     )
                 }
@@ -651,23 +1109,53 @@ internal object PocoLauncherModel {
             // Repair only impossible overlaps/corruption. Valid records,
             // including records for currently hidden or uninstalled apps,
             // are preserved exactly.
+            val claimedPages = root.optInt("pageCount", 1).coerceIn(1, MAX_PAGE + 1)
             var repaired = PocoLauncherState(
                 grid = grid,
-                pageCount = root.optInt("pageCount", 1).coerceAtLeast(1),
-                defaultPage = root.optInt("defaultPage", 0).coerceAtLeast(0),
+                pageCount = claimedPages,
+                defaultPage = root.optInt("defaultPage", 0).coerceIn(0, MAX_PAGE),
                 initialized = root.optBoolean("initialized", true),
             )
-            items.sortedBy { it.order }.forEach { item ->
-                repaired = if (canPlace(repaired, item, ignoreId = null)) {
-                    add(repaired, item) ?: repaired
-                } else {
-                    addAtFirstFree(repaired, item) ?: repaired
+            // Folder members whose folder record is gone are orphans:
+            // they can never be shown and only block re-adding the app.
+            val folderIds = items.filter { it.kind == PocoItemKind.FOLDER }
+                .map { it.id }.toSet()
+            items.filterNot {
+                it.surface == PocoSurface.FOLDER && it.folderId !in folderIds
+            }.sortedBy { it.order }.forEach { item ->
+                repaired = when {
+                    canPlace(repaired, item, ignoreId = null) ->
+                        add(repaired, item) ?: repaired
+                    else -> addAtFirstFree(repaired, item)
+                        ?: (if (item.surface != PocoSurface.HOME) {
+                            addAtFirstFree(
+                                repaired,
+                                item.copy(
+                                    surface = PocoSurface.HOME, folderId = null,
+                                    page = 0, row = 0, column = 0,
+                                    spanX = item.spanX.coerceIn(1, grid.columns),
+                                    spanY = item.spanY.coerceIn(1, grid.rows),
+                                ),
+                            )
+                        } else null)
+                        // Keep the record rather than losing it; the
+                        // display layout spills overlaps safely.
+                        ?: repaired.copy(items = repaired.items + item)
                 }
             }
-            repaired.copy(
-                pageCount = maxOf(repaired.pageCount, root.optInt("pageCount", 1).coerceAtLeast(1)),
+            val withMembers = repaired.copy(items = repaired.items.map { item ->
+                if (item.kind == PocoItemKind.FOLDER) {
+                    item.copy(
+                        members = repaired.folderItems(item.id)
+                            .mapNotNull { it.packageName },
+                    )
+                } else item
+            })
+            withMembers.copy(
+                pageCount = maxOf(withMembers.pageCount, claimedPages)
+                    .coerceAtMost(MAX_PAGE + 1),
                 defaultPage = root.optInt("defaultPage", 0)
-                    .coerceIn(0, maxOf(0, repaired.pageCount - 1)),
+                    .coerceIn(0, maxOf(0, withMembers.pageCount - 1)),
             )
         }.getOrNull()
     }
@@ -765,11 +1253,22 @@ internal fun pocoDisplayLayout(
     }
 
     var nextDisplayPage = 0
-    for (logicalPage in 0 until maxOf(1, state.pageCount)) {
-        val firstDisplayPage = nextDisplayPage
-        ensurePage(firstDisplayPage, logicalPage)
+    // Bounded even if a stored state claims an absurd page count.
+    val logicalPageCount = state.pageCount.coerceIn(1, PocoLauncherModel.MAX_PAGE + 1)
+    for (logicalPage in 0 until logicalPageCount) {
         val allItems = state.homePage(logicalPage)
         val items = allItems.filter { it.id !in hiddenItemIds }
+        if (allItems.isNotEmpty() && items.isEmpty()) {
+            // Every item on this page is hidden/blocked: the page
+            // itself must not remain as an empty page -- a blank page
+            // is a visible hole that reveals something is hidden
+            // there. Stored page/items are untouched, so unhiding
+            // brings the page back exactly. A genuinely empty page
+            // the user created (no items at all) still shows.
+            continue
+        }
+        val firstDisplayPage = nextDisplayPage
+        ensurePage(firstDisplayPage, logicalPage)
         val overflow = mutableListOf<PocoLauncherItem>()
         if (items.size != allItems.size) {
             // Something on this page is hidden/blocked: compact the

@@ -2,7 +2,6 @@ package com.manul.lock
 
 import android.content.Context
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.UserManager
@@ -22,23 +21,47 @@ internal enum class HotspotToggleResult {
 }
 
 /**
+ * TETHER_ERROR_NO_ACCESS_TETHERING_PERMISSION (13) /
+ * TETHER_ERROR_NO_CHANGE_TETHERING_PERMISSION (14): Android 16+
+ * enforces TETHER_PRIVILEGED (signature|privileged) for the public
+ * TetheringManager API, so an ordinary / Device Owner app is refused
+ * with one of these. Retrying with Wi-Fi off cannot change that; the
+ * honest path is the system hotspot settings (outside Lock Task).
+ */
+internal fun hotspotDenialIsPermission(errorCode: Int): Boolean =
+    errorCode == 13 || errorCode == 14
+
+/**
  * Best-effort hotspot toggle for the launcher/floating shade.
  *
- * Android has no public tethering toggle for ordinary apps before the
- * API 36 TetheringManager surface, and even that can be rejected by
- * carrier/OEM policy. The old tile called the hidden WifiManager method
- * and read the AP state back immediately: starting an AP is asynchronous
- * (it commonly takes seconds), so a request Android had accepted was
- * reported as "Android denied toggling the hotspot from here" and the
- * tile stayed stale because the AP-state broadcast was not listened to.
+ * Root cause of issues #175-#177 (still failing on 1535, SDK 35,
+ * Device Owner, WRITE_SETTINGS granted): the only real request path
+ * was gated to API 36+, and the pre-36 fallback looked up a callback
+ * class that does not exist (`TetheringManager$OnStartTetheringCallback`;
+ * the legacy callback is `ConnectivityManager$OnStartTetheringCallback`,
+ * an abstract class a dynamic Proxy cannot implement), then fell
+ * through to `WifiManager.setWifiApEnabled`, which modern Android
+ * removed. Every path was dead before it started, and each dead path
+ * logged its own error.
  *
- * This helper therefore tries, in order, the API 36 TetheringManager
- * (reflectively, so the app still compiles/runs on older releases), the
- * hidden WifiManager call OEM panels use, and the legacy global setting
- * when Manul holds WRITE_SECURE_SETTINGS. If turning the hotspot on is
- * refused while Wi-Fi station mode is on (older radios cannot do both),
- * it retries once with Wi-Fi off and restores Wi-Fi if that still fails.
- * Success is only reported after polling the real AP state to the target.
+ * The working request surface on Android 15 and below is the same
+ * TetheringManager start/stop API that became public in API 36: it
+ * existed as a system API before, its callbacks are interfaces (so a
+ * Proxy can implement them), and the tethering service accepted a
+ * WRITE_SETTINGS holder. It is therefore tried reflectively on every
+ * release, not only API 36+. On API 36+ the service enforces
+ * TETHER_PRIVILEGED and refuses with error 13/14; that is reported
+ * honestly and the UI opens the system hotspot settings instead of
+ * leaving a dead button (never from Lock Task).
+ *
+ * Fallbacks after TetheringManager: ConnectivityManager.stopTethering
+ * for turning off, the hidden WifiManager call on old OEM builds, and
+ * the legacy global setting with WRITE_SECURE_SETTINGS. Intermediate
+ * unavailable paths are collected into one final log line instead of
+ * one error report per dead path. If turning on is refused (but not
+ * for permission) while Wi-Fi station mode is on, it retries once
+ * with Wi-Fi off and restores Wi-Fi if that still fails. Success is
+ * only reported after polling the real AP state to the target.
  *
  * A DISALLOW_CONFIG_TETHERING user restriction (Manul's own hotspot
  * guard / lock-hotspot-settings protection, or another admin) is never
@@ -100,22 +123,24 @@ internal object HotspotToggle {
         // waited, then started it again, and mislabelled every
         // failure as the missing grant.
         val canWrite = QuickTileSupport.ensureWriteSettings(context)
-        if (attempt(context, target) && awaitState(context, target)) {
+        val reasons = mutableListOf<String>()
+        if (attempt(context, target, reasons) && awaitState(context, target)) {
             return HotspotToggleResult.SUCCESS
         }
         if (read(context) == target) return HotspotToggleResult.SUCCESS
         if (!canWrite) {
             QuickTileSupport.logFailure(
                 context, "נקודה חמה", target,
-                "חסרה הרשאת שינוי הגדרות מערכת (WRITE_SETTINGS)",
+                "חסרה הרשאת שינוי הגדרות מערכת (WRITE_SETTINGS); " +
+                    reasons.joinToString("; "),
             )
             return HotspotToggleResult.MISSING_WRITE_SETTINGS
         }
-        // The request may have been accepted but still be transitioning;
-        // awaitState already waited, so only retry paths remain.
         if (read(context) == target) return HotspotToggleResult.SUCCESS
 
-        if (target) {
+        // A permission refusal (API 36+ TETHER_PRIVILEGED) cannot be
+        // fixed by turning Wi-Fi off; do not disturb the radio for it.
+        if (target && !hotspotDenialIsPermission(lastTetheringErrorCode)) {
             val wifi = wifiManager(context)
             if (wifi != null && wifi.isWifiEnabled) {
                 // Older radios cannot run station Wi-Fi and the AP at the
@@ -125,7 +150,7 @@ internal object HotspotToggle {
                 val wifiTurnedOff = runCatching { wifi.setWifiEnabled(false) }.getOrDefault(false)
                 if (wifiTurnedOff) {
                     Thread.sleep(1_000L)
-                    if (attempt(context, target) && awaitState(context, target)) {
+                    if (attempt(context, target, reasons) && awaitState(context, target)) {
                         return HotspotToggleResult.SUCCESS
                     }
                     if (read(context) == target) return HotspotToggleResult.SUCCESS
@@ -135,88 +160,84 @@ internal object HotspotToggle {
             }
         }
         if (read(context) == target) return HotspotToggleResult.SUCCESS
+        // One log line naming every path that was tried and why it
+        // failed, instead of one error report per dead path (#175-177).
         QuickTileSupport.logFailure(
             context, "נקודה חמה", target,
-            "כל נתיבי ההפעלה נדחו או לא שינו את מצב ה־AP (ייתכן חסימת ספק/יצרן)",
+            "כל נתיבי ההפעלה נדחו או לא שינו את מצב ה־AP: " +
+                reasons.distinct().joinToString("; ").ifBlank { "אין פרטים" },
         )
         return HotspotToggleResult.DENIED
     }
 
+    // Last TetheringManager callback error, for the permission check
+    // above. Written on the toggle thread only.
+    @Volatile private var lastTetheringErrorCode: Int = Int.MIN_VALUE
+
     /** One round of every available request path. True if any was accepted. */
-    private fun attempt(context: Context, target: Boolean): Boolean {
-        if (Build.VERSION.SDK_INT >= 36 && requestViaTetheringManager(context, target)) {
-            return true
-        }
-        // Official AOSP path is TetheringManager.startTethering; before
-        // API 36 it is hidden, so call the legacy signature reflectively
-        // (startTethering(type, showProvisioningUi, callback, handler)).
-        if (requestViaLegacyTetheringManager(context, target)) return true
-        if (requestViaWifiManager(context, target)) return true
+    private fun attempt(
+        context: Context,
+        target: Boolean,
+        reasons: MutableList<String>,
+    ): Boolean {
+        // TetheringManager start/stop on every release: public from
+        // API 36, the same system API (interface callbacks) before it.
+        // Gating this to 36+ left Android 15 with only dead fallbacks.
+        if (requestViaTetheringManager(context, target, reasons)) return true
+        if (!target && requestViaConnectivityManagerStop(context, reasons)) return true
+        if (requestViaWifiManager(context, target, reasons)) return true
         return requestViaGlobalSetting(context, target)
     }
 
-    private fun requestViaLegacyTetheringManager(context: Context, target: Boolean): Boolean =
+    /**
+     * Turning off only: ConnectivityManager.stopTethering(int) needs no
+     * callback instance. (The matching startTethering needs an instance
+     * of the abstract ConnectivityManager$OnStartTetheringCallback, which
+     * a Proxy cannot implement; TetheringManager above is that path.)
+     */
+    private fun requestViaConnectivityManagerStop(
+        context: Context,
+        reasons: MutableList<String>,
+    ): Boolean =
         runCatching {
-            val manager = context.getSystemService("tethering") ?: return false
-            if (!target) {
-                manager.javaClass.getMethod("stopTethering", Int::class.javaPrimitiveType)
-                    .invoke(manager, 0)
-                return true
-            }
-            val callbackClass = Class.forName(
-                "android.net.TetheringManager\$OnStartTetheringCallback",
-            )
-            val completed = CountDownLatch(1)
-            val succeeded = AtomicBoolean(false)
-            val callback = Proxy.newProxyInstance(
-                callbackClass.classLoader, arrayOf(callbackClass),
-            ) { proxy, method, _ ->
-                when (method.name) {
-                    "onTetheringStarted" -> { succeeded.set(true); completed.countDown(); null }
-                    "onTetheringFailed" -> { completed.countDown(); null }
-                    "hashCode" -> System.identityHashCode(proxy)
-                    "equals" -> false
-                    "toString" -> "ManulLegacyTetheringCallback"
-                    else -> null
-                }
-            }
-            manager.javaClass.getMethod(
-                "startTethering",
-                Int::class.javaPrimitiveType,
-                Boolean::class.javaPrimitiveType,
-                callbackClass,
-                Handler::class.java,
-            ).invoke(manager, 0, false, callback, Handler(Looper.getMainLooper()))
-            val arrived = completed.await(5, TimeUnit.SECONDS)
-            if (arrived && succeeded.get()) true
-            else if (read(context) == true) true
-            else {
-                QuickTileSupport.logFailure(
-                    context, "נקודה חמה", target,
-                    "TetheringManager (legacy) דחה או לא אישר את ההפעלה",
-                )
-                false
-            }
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+                ?: return false
+            manager.javaClass.getMethod("stopTethering", Int::class.javaPrimitiveType)
+                .invoke(manager, 0)
+            true
         }.onFailure { error ->
-            QuickTileSupport.logFailure(
-                context, "נקודה חמה", target,
-                "TetheringManager (legacy) לא זמין", error,
-            )
+            reasons += "ConnectivityManager.stopTethering לא זמין " +
+                "(${error.javaClass.simpleName})"
         }.getOrDefault(false)
 
-    private fun requestViaTetheringManager(context: Context, target: Boolean): Boolean =
+    private fun requestViaTetheringManager(
+        context: Context,
+        target: Boolean,
+        reasons: MutableList<String>,
+    ): Boolean =
         runCatching {
             val manager = context.getSystemService("tethering") ?: return false
             val builderClass = Class.forName("android.net.TetheringManager\$TetheringRequest\$Builder")
             // TetheringManager.TETHERING_WIFI == 0. No custom
             // SoftApConfiguration is supplied: setting one requires
-            // TETHER_PRIVILEGED, while the public API 36 start/stop
-            // request itself accepts WRITE_SETTINGS. Android therefore
-            // uses the persistent hotspot configuration, and carrier/OEM
-            // provisioning can still reject the request.
+            // TETHER_PRIVILEGED. Android therefore uses the persistent
+            // hotspot configuration, and carrier/OEM provisioning can
+            // still reject the request. Show the carrier entitlement UI
+            // only outside Lock Task, where it is not an escape hatch;
+            // inside, a provisioning refusal is reported as-is.
             val request = builderClass.getConstructor(Int::class.javaPrimitiveType)
                 .newInstance(0)
-                .let { builder -> builderClass.getMethod("build").invoke(builder) }
+                .let { builder ->
+                    if (target && !QuickTileSupport.isLockTaskActive(context)) {
+                        runCatching {
+                            builderClass.getMethod(
+                                "setShouldShowEntitlementUi",
+                                Boolean::class.javaPrimitiveType,
+                            ).invoke(builder, true)
+                        }
+                    }
+                    builderClass.getMethod("build").invoke(builder)
+                }
             val callbackClass = Class.forName(
                 if (target) {
                     "android.net.TetheringManager\$StartTetheringCallback"
@@ -272,29 +293,31 @@ internal object HotspotToggle {
             when {
                 callbackArrived && succeeded.get() -> true
                 callbackArrived -> {
-                    QuickTileSupport.logFailure(
-                        context, "נקודה חמה", target,
-                        "TetheringManager דחה את הבקשה (קוד שגיאה ${errorCode.get()})",
-                    )
+                    lastTetheringErrorCode = errorCode.get()
+                    reasons += "TetheringManager דחה את הבקשה " +
+                        "(קוד שגיאה ${errorCode.get()})"
                     false
                 }
                 read(context) == target -> true
                 else -> {
-                    QuickTileSupport.logFailure(
-                        context, "נקודה חמה", target,
-                        "TetheringManager לא החזיר callback תוך 3 שניות; מנסה נתיב גיבוי",
-                    )
+                    reasons += "TetheringManager לא החזיר callback תוך 3 שניות"
                     false
                 }
             }
         }.onFailure { error ->
-            QuickTileSupport.logFailure(
-                context, "נקודה חמה", target,
-                "TetheringManager לא זמין או דחה את הקריאה", error,
-            )
+            // Unwrap reflection so the log names the real refusal
+            // (SecurityException / hidden-API block), not the wrapper.
+            val cause = (error as? java.lang.reflect.InvocationTargetException)
+                ?.targetException ?: error
+            reasons += "TetheringManager לא זמין או דחה את הקריאה " +
+                "(${cause.javaClass.simpleName}: ${cause.message})"
         }.getOrDefault(false)
 
-    private fun requestViaWifiManager(context: Context, target: Boolean): Boolean {
+    private fun requestViaWifiManager(
+        context: Context,
+        target: Boolean,
+        reasons: MutableList<String>,
+    ): Boolean {
         val wifi = wifiManager(context) ?: return false
         return runCatching {
             val config = runCatching {
@@ -311,10 +334,9 @@ internal object HotspotToggle {
             // reported accepted requests as denied.
             result == null || result == true
         }.onFailure { error ->
-            QuickTileSupport.logFailure(
-                context, "נקודה חמה", target,
-                "setWifiApEnabled נדחה", error,
-            )
+            // Removed on modern Android (NoSuchMethodException): a
+            // collected reason, not its own error report (#176).
+            reasons += "setWifiApEnabled לא זמין (${error.javaClass.simpleName})"
         }.getOrDefault(false)
     }
 

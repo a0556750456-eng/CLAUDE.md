@@ -35,6 +35,14 @@ object SecondSpace {
     private const val NEUTRAL_NAME = "משתמש"
     private const val KEY_PASSWORD_HASH = "second_space_password_hash"
     private const val KEY_PASSWORD_SALT = "second_space_password_salt"
+    private const val KEY_PASSWORD_FAILED_ATTEMPTS = "second_space_password_failed_attempts"
+    private const val KEY_PASSWORD_LOCK_DURATION = "second_space_password_lock_duration_ms"
+    private const val KEY_PASSWORD_LOCK_ELAPSED_START = "second_space_password_lock_elapsed_start"
+    private const val KEY_PASSWORD_LOCK_ELAPSED_DEADLINE =
+        "second_space_password_lock_elapsed_deadline"
+    private const val PASSWORD_MAX_FREE_ATTEMPTS = 5
+    private const val PASSWORD_BASE_LOCK_MILLIS = 30_000L
+    private const val PASSWORD_MAX_LOCK_MILLIS = 15 * 60_000L
 
     // Separate second-space password, stored only as a salted hash.
     // Stock keyguard verifies only the current user, so no app or
@@ -56,29 +64,168 @@ object SecondSpace {
     fun hasPassword(preferences: SharedPreferences): Boolean =
         !preferences.getString(KEY_PASSWORD_HASH, null).isNullOrBlank()
 
-    fun setPassword(preferences: SharedPreferences, password: String) {
-        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
-        preferences.edit()
-            .putString(KEY_PASSWORD_SALT, android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP))
-            .putString(KEY_PASSWORD_HASH, hashPassword(password, salt))
-            .apply()
+    /**
+     * Sets the entry password. Returns false without saving (and
+     * without crashing in PBKDF2, which rejects empty passwords) for a
+     * blank/short password or a failed durable write. The write is a
+     * synchronous commit: an async apply lost to process death would
+     * leave the space with the old/no password while the UI said saved.
+     */
+    @Synchronized
+    fun setPassword(preferences: SharedPreferences, password: String): Boolean {
+        if (password.length < 4) return false
+        val salt = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val hash = hashPasswordBytes(password, salt) ?: return false
+        return preferences.edit()
+            .putString(KEY_PASSWORD_SALT, salt.toHex())
+            .putString(KEY_PASSWORD_HASH, hash.toHex())
+            .remove(KEY_PASSWORD_FAILED_ATTEMPTS)
+            .remove(KEY_PASSWORD_LOCK_DURATION)
+            .remove(KEY_PASSWORD_LOCK_ELAPSED_START)
+            .remove(KEY_PASSWORD_LOCK_ELAPSED_DEADLINE)
+            .commit()
     }
 
+    /**
+     * Verifies the entry password with the same attempt lockout as the
+     * master password: 5 free failures, then 30s doubling to 15min,
+     * measured on the monotonic elapsedRealtime clock so moving the
+     * wall clock cannot end it, and re-anchored in full after a reboot
+     * (elapsedRealtime reset) instead of clearing. An empty password
+     * fails closed without counting as an attempt and never reaches
+     * PBKDF2. No stored password means no gate (existing behaviour).
+     */
+    @Synchronized
     fun checkPassword(preferences: SharedPreferences, password: String): Boolean {
-        val stored = preferences.getString(KEY_PASSWORD_HASH, null) ?: return true
-        val salt = runCatching {
-            android.util.Base64.decode(preferences.getString(KEY_PASSWORD_SALT, ""), android.util.Base64.NO_WRAP)
-        }.getOrNull() ?: return false
-        return java.security.MessageDigest.isEqual(
-            stored.toByteArray(), hashPassword(password, salt).toByteArray(),
+        val stored = preferences.getString(KEY_PASSWORD_HASH, null)
+        if (stored.isNullOrBlank()) return true
+        if (password.isEmpty()) return false
+        if (passwordLockRemainingMillis(preferences) > 0L) return false
+        val matched = passwordMatches(
+            stored,
+            preferences.getString(KEY_PASSWORD_SALT, null),
+            password,
         )
+        if (matched) {
+            preferences.edit()
+                .remove(KEY_PASSWORD_FAILED_ATTEMPTS)
+                .remove(KEY_PASSWORD_LOCK_DURATION)
+                .remove(KEY_PASSWORD_LOCK_ELAPSED_START)
+                .remove(KEY_PASSWORD_LOCK_ELAPSED_DEADLINE)
+                .commit()
+        } else {
+            recordPasswordFailure(preferences)
+        }
+        return matched
     }
 
-    private fun hashPassword(password: String, salt: ByteArray): String {
-        val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 120_000, 256)
-        val key = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec)
-        return android.util.Base64.encodeToString(key.encoded, android.util.Base64.NO_WRAP)
+    /** Milliseconds until password attempts are accepted again (0 = open). */
+    fun passwordLockRemainingMillis(
+        preferences: SharedPreferences,
+        elapsedMillis: Long = android.os.SystemClock.elapsedRealtime(),
+    ): Long {
+        val duration = preferences.getLong(KEY_PASSWORD_LOCK_DURATION, 0L)
+            .takeIf { it > 0L }?.coerceAtMost(PASSWORD_MAX_LOCK_MILLIS) ?: return 0L
+        val start = preferences.getLong(KEY_PASSWORD_LOCK_ELAPSED_START, Long.MIN_VALUE)
+        val deadline = preferences.getLong(KEY_PASSWORD_LOCK_ELAPSED_DEADLINE, Long.MIN_VALUE)
+        if (start == Long.MIN_VALUE || deadline == Long.MIN_VALUE) return 0L
+        if (elapsedMillis < start) {
+            // Reboot reset elapsedRealtime: powered-off time cannot be
+            // proven, so restart the full capped lock from now.
+            anchorPasswordLock(preferences, duration, elapsedMillis)
+            return duration
+        }
+        return (deadline - elapsedMillis).coerceIn(0L, duration)
     }
+
+    private fun anchorPasswordLock(
+        preferences: SharedPreferences,
+        durationMillis: Long,
+        elapsedMillis: Long = android.os.SystemClock.elapsedRealtime(),
+    ) {
+        preferences.edit()
+            .putLong(KEY_PASSWORD_LOCK_DURATION, durationMillis)
+            .putLong(KEY_PASSWORD_LOCK_ELAPSED_START, elapsedMillis)
+            .putLong(KEY_PASSWORD_LOCK_ELAPSED_DEADLINE, elapsedMillis + durationMillis)
+            .commit()
+    }
+
+    private fun recordPasswordFailure(preferences: SharedPreferences) {
+        val failures = preferences.getInt(KEY_PASSWORD_FAILED_ATTEMPTS, 0)
+            .coerceIn(0, 1_000) + 1
+        preferences.edit().putInt(KEY_PASSWORD_FAILED_ATTEMPTS, failures).commit()
+        val lock = passwordLockDurationMillis(failures)
+        if (lock > 0L) anchorPasswordLock(preferences, lock)
+    }
+
+    /** Lock duration after [failures] consecutive failures; 0 = still free. */
+    internal fun passwordLockDurationMillis(failures: Int): Long {
+        if (failures < PASSWORD_MAX_FREE_ATTEMPTS) return 0L
+        val shift = (failures - PASSWORD_MAX_FREE_ATTEMPTS).coerceAtMost(10)
+        return (PASSWORD_BASE_LOCK_MILLIS shl shift).coerceAtMost(PASSWORD_MAX_LOCK_MILLIS)
+    }
+
+    /**
+     * Pure comparison (unit-tested). New values are hex; values written
+     * by older builds are Base64 and still verify. Any malformed stored
+     * value fails closed instead of throwing.
+     */
+    internal fun passwordMatches(
+        storedHash: String?,
+        storedSalt: String?,
+        password: String,
+    ): Boolean {
+        if (password.isEmpty() || storedHash.isNullOrBlank() || storedSalt.isNullOrBlank()) {
+            return false
+        }
+        val expected = decodeStoredBytes(storedHash) ?: return false
+        val salt = decodeStoredBytes(storedSalt) ?: return false
+        if (expected.size != 32 || salt.size !in 16..64) return false
+        val actual = hashPasswordBytes(password, salt) ?: return false
+        return java.security.MessageDigest.isEqual(expected, actual)
+    }
+
+    private fun hashPasswordBytes(password: String, salt: ByteArray): ByteArray? {
+        if (password.isEmpty() || salt.isEmpty()) return null
+        val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 120_000, 256)
+        return try {
+            javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec).encoded
+        } catch (_: Exception) {
+            null
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun decodeStoredBytes(value: String): ByteArray? {
+        val trimmed = value.trim()
+        // Hex written by this build: 32-byte salt/hash are 64 chars,
+        // a 16-byte legacy salt in hex would be 32. Legacy Base64 of
+        // those sizes is 24/44 chars with '=' padding, so no ambiguity.
+        if ((trimmed.length == 32 || trimmed.length == 64) &&
+            trimmed.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        ) {
+            return ByteArray(trimmed.length / 2) {
+                trimmed.substring(it * 2, it * 2 + 2).toInt(16).toByte()
+            }
+        }
+        return runCatching {
+            android.util.Base64.decode(trimmed, android.util.Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    private fun ByteArray.toHex(): String =
+        joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    /** Removes the password and its lockout state from [editor]. */
+    private fun clearPassword(editor: SharedPreferences.Editor): SharedPreferences.Editor =
+        editor.remove(KEY_PASSWORD_HASH)
+            .remove(KEY_PASSWORD_SALT)
+            .remove(KEY_PASSWORD_FAILED_ATTEMPTS)
+            .remove(KEY_PASSWORD_LOCK_DURATION)
+            .remove(KEY_PASSWORD_LOCK_ELAPSED_START)
+            .remove(KEY_PASSWORD_LOCK_ELAPSED_DEADLINE)
 
     /** Whether Manul is provably the admin (profile owner) inside the space. */
     enum class Kind { NONE, MANAGED, LEGACY_UNMANAGED, UNKNOWN }
@@ -112,6 +259,30 @@ object SecondSpace {
     fun managedUnverifiedWarning(kind: Kind, profileOwnerVerified: Boolean): Boolean =
         kind == Kind.MANAGED && !profileOwnerVerified
 
+    /** What to do with secondary users that have no local record. */
+    internal enum class OrphanDecision {
+        /** Recorded space (or none): nothing to recover. */
+        NONE,
+        /** Exactly one secondary user and Android proves Manul is its
+         *  profile owner: it is our managed space whose local record
+         *  was lost (e.g. process death after creation), adopt it. */
+        ADOPT_VERIFIED,
+        /** Unrecorded secondary user(s) without unique proof: report
+         *  existence and block creating another, but never adopt,
+         *  enter or delete a user that might not be ours. */
+        BLOCK_UNRECORDED,
+    }
+
+    internal fun orphanDecision(
+        recordedExists: Boolean,
+        secondaryCount: Int,
+        verifiedCount: Int,
+    ): OrphanDecision = when {
+        recordedExists || secondaryCount <= 0 -> OrphanDecision.NONE
+        verifiedCount == 1 -> OrphanDecision.ADOPT_VERIFIED
+        else -> OrphanDecision.BLOCK_UNRECORDED
+    }
+
     data class Status(
         val deviceOwner: Boolean,
         val exists: Boolean,
@@ -123,6 +294,9 @@ object SecondSpace {
         val homeReady: Boolean = false,
         /** True only when Android proved Manul is profile owner inside. */
         val profileOwnerVerified: Boolean = false,
+        /** False for an unrecorded secondary user we refuse to adopt,
+         *  enter or delete; creation of another space stays blocked. */
+        val recorded: Boolean = true,
     ) {
         val unverifiedWarning: Boolean
             get() = managedUnverifiedWarning(kind, profileOwnerVerified)
@@ -268,18 +442,55 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         val owner = manager.isDeviceOwnerApp(context.packageName)
         val savedId = preferences.getInt(KEY_USER_ID, -1)
         val secondary = runCatching { manager.getSecondaryUsers(admin) }.getOrDefault(emptyList())
-        val handle = secondary.firstOrNull { userIdOf(it) == savedId } // never adopt another user
+        val recordedHandle = secondary.firstOrNull { userIdOf(it) == savedId }
+        var handle = recordedHandle
+        var recorded = recordedHandle != null
+        var unrecordedSecondary = false
         val current = userIdOf(android.os.Process.myUserHandle())
-        val ownerKnown = if (current != 0) {
+        var ownerKnown = if (current != 0) {
             runCatching { manager.isProfileOwnerApp(context.packageName) }.getOrNull()
         } else profileOwnerKnown(manager, context, handle, current)
-        val recordedManaged = handle != null &&
+        var recordedManaged = handle != null &&
             preferences.getInt(KEY_MANAGED_USER_ID, -1) == userIdOf(handle)
-        val kind = classify(
-            exists = handle != null || current != 0,
-            profileOwnerKnown = ownerKnown,
-            recordedManaged = recordedManaged,
-        )
+        if (current == 0 && recordedHandle == null && secondary.isNotEmpty()) {
+            // A secondary user exists but our local record is gone
+            // (process death between creation and the record write, or
+            // cleared data). Reporting "no second space" here orphaned
+            // it and let create() make another one. Adopt only the
+            // unique user Android proves Manul manages; anything else
+            // is reported as existing and blocks creation, entry and
+            // deletion, because it might not be ours at all.
+            val verified = secondary.filter {
+                profileOwnerKnown(manager, context, it, current) == true
+            }
+            when (orphanDecision(false, secondary.size, verified.size)) {
+                OrphanDecision.ADOPT_VERIFIED -> {
+                    handle = verified.single()
+                    ownerKnown = true
+                    recorded = true
+                    recordedManaged = true
+                    preferences.edit()
+                        .putInt(KEY_USER_ID, userIdOf(handle))
+                        .putInt(KEY_MANAGED_USER_ID, userIdOf(handle))
+                        .commit()
+                }
+                OrphanDecision.BLOCK_UNRECORDED -> {
+                    handle = secondary.first()
+                    unrecordedSecondary = true
+                    ownerKnown = profileOwnerKnown(manager, context, handle, current)
+                }
+                OrphanDecision.NONE -> Unit
+            }
+        }
+        val kind = if (unrecordedSecondary) {
+            Kind.UNKNOWN
+        } else {
+            classify(
+                exists = handle != null || current != 0,
+                profileOwnerKnown = ownerKnown,
+                recordedManaged = recordedManaged,
+            )
+        }
         val target = handle ?: if (current != 0) android.os.Process.myUserHandle() else null
         // Profile-owner proof means Manul is installed there by
         // definition, even if LauncherApps cannot see it from here.
@@ -299,6 +510,17 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
             !owner -> if (hebrew) "מנעול אינה מנהל מערכת, אי אפשר ליצור מרחב שני."
                 else "Manul is not Device Owner."
             handle == null -> if (hebrew) "עדיין אין מרחב שני." else "No second space yet."
+            unrecordedSecondary -> if (hebrew) {
+                "קיים בטלפון משתמש שני שלא נרשם במנעול, ואי אפשר להוכיח שהוא " +
+                    "המרחב שלנו. לא ייווצר עוד מרחב, וכניסה או מחיקה ממנעול חסומות " +
+                    "כדי לא לגעת במשתמש שאולי אינו שלנו. אם הוא מיותר, אפשר למחוק " +
+                    "אותו מהגדרות המשתמשים של הטלפון."
+            } else {
+                "An unrecorded second user exists and cannot be proven to be " +
+                    "Manul's space. No new space will be created, and entry or " +
+                    "deletion from Manul is blocked. Remove it in system user " +
+                    "settings if it is not needed."
+            }
             kind == Kind.MANAGED && manulReady && homeReady ->
                 if (hebrew) "מוכן: מנעול ומסך הבית מותקנים במרחב השני, ויש דרך חזרה."
                 else "Ready: Manul and Home are installed, with a way back."
@@ -332,7 +554,8 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         } else message
         return Status(owner, handle != null || current != 0,
             handle?.let { userIdOf(it) } ?: current, current, kind, fullMessage,
-            manulReady, homeReady, profileOwnerVerified = ownerKnown == true)
+            manulReady, homeReady, profileOwnerVerified = ownerKnown == true,
+            recorded = recorded || current != 0)
     }
 
     /**
@@ -454,10 +677,14 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
                 } else {
                     "The manufacturer blocked a managed second space, so none was created."
                 }
+            // Synchronous commit, not apply: process death between
+            // creation and an async flush orphaned the new space.
+            // If even this fails, status() re-adopts the space from
+            // Android's profile-owner proof instead of creating another.
             preferences.edit()
                 .putInt(KEY_USER_ID, userIdOf(handle))
                 .putInt(KEY_MANAGED_USER_ID, userIdOf(handle))
-                .apply()
+                .commit()
             ensureAffiliation(manager, admin)
             applyStealth(context, admin)
             lockUserSwitchUi(manager, admin)
@@ -648,13 +875,28 @@ runCatching { manager.clearUserRestriction(admin, UserManager.DISALLOW_USER_SWIT
         val manager = dpm(context)
         val current = status(context, preferences, admin, hebrew)
         if (!current.exists) {
-            preferences.edit().remove(KEY_PASSWORD_HASH).remove(KEY_PASSWORD_SALT).apply()
+            clearPassword(preferences.edit()).commit()
             return if (hebrew) "אין מרחב שני למחוק." else "No second space to delete."
+        }
+        if (!current.recorded) {
+            // Unrecorded secondary user that Android did not prove is
+            // ours: never delete what might be someone else's user.
+            return if (hebrew) {
+                "המשתמש השני לא נרשם במנעול ואי אפשר להוכיח שהוא שלנו, " +
+                    "לכן מנעול לא מוחקת אותו. אם הוא מיותר, מחק אותו " +
+                    "מהגדרות המשתמשים של הטלפון."
+            } else {
+                "This second user is unrecorded and cannot be proven to " +
+                    "be Manul's, so Manul will not delete it. Remove it in " +
+                    "system user settings if it is not needed."
+            }
         }
         return try {
             val ok = manager.removeUser(admin, handleOf(current.userId))
             if (ok) {
-                preferences.edit().remove(KEY_USER_ID).remove(KEY_MANAGED_USER_ID).remove(KEY_PASSWORD_HASH).remove(KEY_PASSWORD_SALT).apply()
+                clearPassword(
+                    preferences.edit().remove(KEY_USER_ID).remove(KEY_MANAGED_USER_ID),
+                ).commit()
                 unlockUserSwitchUi(manager, admin)
                 if (hebrew) "המרחב השני נמחק עם כל הנתונים שלו."
                 else "Second space deleted with all its data."

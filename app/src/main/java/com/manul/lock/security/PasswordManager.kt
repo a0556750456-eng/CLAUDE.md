@@ -39,6 +39,14 @@ enum class PasswordCredential { MASTER, KIOSK }
 class PasswordManager(
     private val store: PasswordStore,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    /**
+     * Monotonic clock (Android elapsedRealtime: includes sleep, never
+     * jumps when the wall clock is moved). Attempt lockout is measured
+     * on this clock, so advancing the phone clock cannot end a lockout
+     * early. Injectable for tests; the default reads SystemClock
+     * reflectively so this file stays unit-testable off-device.
+     */
+    private val elapsedMillis: () -> Long = { defaultElapsedMillis() },
 ) {
     private val random = SecureRandom()
 
@@ -49,6 +57,21 @@ class PasswordManager(
         const val MAX_FREE_ATTEMPTS = 5
         const val BASE_LOCK_MILLIS = 30_000L
         const val MAX_LOCK_MILLIS = 15 * 60_000L
+
+        private val elapsedRealtimeMethod by lazy {
+            runCatching {
+                Class.forName("android.os.SystemClock").getMethod("elapsedRealtime")
+            }.getOrNull()
+        }
+
+        fun defaultElapsedMillis(): Long {
+            val method = elapsedRealtimeMethod
+            if (method != null) {
+                runCatching { return method.invoke(null) as Long }
+            }
+            // Off-device (unit tests) only: still monotonic per process.
+            return System.nanoTime() / 1_000_000L
+        }
     }
 
     val hasMasterPassword: Boolean get() = store.getString("master_salt") != null && store.getString("master_hash") != null
@@ -180,34 +203,76 @@ class PasswordManager(
         store.removeStrings(credentialKeys("kiosk"))
     }
 
-    private fun credentialKeys(prefix: String): Set<String> = setOf(
-        "${prefix}_salt", "${prefix}_hash", "${prefix}_kdf_version",
+    private fun lockKeys(prefix: String): Set<String> = setOf(
         "${prefix}_failed_attempts", "${prefix}_locked_until",
+        "${prefix}_lock_duration_ms", "${prefix}_lock_elapsed_start",
+        "${prefix}_lock_elapsed_deadline",
     )
 
+    private fun credentialKeys(prefix: String): Set<String> = setOf(
+        "${prefix}_salt", "${prefix}_hash", "${prefix}_kdf_version",
+    ) + lockKeys(prefix)
+
+    /** Persists one lockout anchored on the monotonic clock. */
+    private fun anchorLock(prefix: String, durationMillis: Long) {
+        val elapsed = elapsedMillis()
+        store.putStrings(
+            mapOf(
+                // Wall deadline kept only as a legacy/display value;
+                // enforcement below never trusts it once an elapsed
+                // anchor exists.
+                "${prefix}_locked_until" to (nowMillis() + durationMillis).toString(),
+                "${prefix}_lock_duration_ms" to durationMillis.toString(),
+                "${prefix}_lock_elapsed_start" to elapsed.toString(),
+                "${prefix}_lock_elapsed_deadline" to (elapsed + durationMillis).toString(),
+            ),
+        )
+    }
+
     private fun lockRemainingMillis(prefix: String): Long {
+        val duration = store.getString("${prefix}_lock_duration_ms")
+            ?.toLongOrNull()?.takeIf { it > 0L }?.coerceAtMost(MAX_LOCK_MILLIS)
+        val start = store.getString("${prefix}_lock_elapsed_start")?.toLongOrNull()
+        val deadline = store.getString("${prefix}_lock_elapsed_deadline")?.toLongOrNull()
+        if (duration != null && start != null && deadline != null) {
+            val elapsed = elapsedMillis()
+            if (elapsed < start) {
+                // elapsedRealtime resets at reboot, so a smaller value
+                // than the stored start means the device restarted (or
+                // the monotonic origin changed). Time powered off
+                // cannot be proven, so fail closed: re-anchor the full
+                // lock duration from now. Rebooting therefore never
+                // shortens a lockout; at worst a legitimate user waits
+                // the same capped duration again (max 15 minutes).
+                anchorLock(prefix, duration)
+                return duration
+            }
+            // Wall-clock moves in either direction are irrelevant here.
+            return (deadline - elapsed).coerceIn(0L, duration)
+        }
+        // Legacy lock written before monotonic anchoring: only a wall
+        // deadline exists. Cap it, then migrate it to an elapsed anchor
+        // on first sight so later clock moves cannot end it early.
         val raw = store.getString("${prefix}_locked_until") ?: return 0L
         val until = raw.toLongOrNull() ?: return 0L
-        // Cap the remaining lock at the maximum lock duration: a wall
-        // clock moved backwards must not stretch a 15-minute lockout
-        // into days, and a corrupt/huge stored value must not either.
-        return (until - nowMillis()).coerceIn(0L, MAX_LOCK_MILLIS)
+        val remaining = (until - nowMillis()).coerceIn(0L, MAX_LOCK_MILLIS)
+        if (remaining > 0L) anchorLock(prefix, remaining)
+        return remaining
     }
 
     private fun recordFailedAttempt(prefix: String) {
         val failures = ((store.getString("${prefix}_failed_attempts")?.toIntOrNull() ?: 0)
             .coerceIn(0, 1_000)) + 1
-        val values = mutableMapOf("${prefix}_failed_attempts" to failures.toString())
+        store.putStrings(mapOf("${prefix}_failed_attempts" to failures.toString()))
         if (failures >= MAX_FREE_ATTEMPTS) {
             val shift = (failures - MAX_FREE_ATTEMPTS).coerceAtMost(10)
             val lock = (BASE_LOCK_MILLIS shl shift).coerceAtMost(MAX_LOCK_MILLIS)
-            values["${prefix}_locked_until"] = (nowMillis() + lock).toString()
+            anchorLock(prefix, lock)
         }
-        store.putStrings(values)
     }
 
     private fun resetAttempts(prefix: String) {
-        store.removeStrings(setOf("${prefix}_failed_attempts", "${prefix}_locked_until"))
+        store.removeStrings(lockKeys(prefix))
     }
 
     fun setSettingsLocked(enabled: Boolean) {
@@ -231,7 +296,7 @@ class PasswordManager(
                 "${prefix}_hash" to deriveKey(salt, secret).toHex(),
                 "${prefix}_kdf_version" to KDF_VERSION,
             ),
-            removals = setOf("${prefix}_failed_attempts", "${prefix}_locked_until"),
+            removals = lockKeys(prefix),
         )
     }
 

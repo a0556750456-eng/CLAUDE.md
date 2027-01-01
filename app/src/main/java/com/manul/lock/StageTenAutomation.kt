@@ -103,9 +103,19 @@ internal object StageTenAutomation {
         }
         val activeZoneIds = provenIds - drasticExitIds
         if (drasticExitIds.isNotEmpty()) {
-            preferences.edit()
-                .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, activeZoneIds)
-                .apply()
+            // Delta under the same lock transitions use: writing the
+            // whole snapshot here lost a concurrent proven entry.
+            synchronized(GeofenceTransitionReceiver.activeZonesLock) {
+                val fresh = preferences.getStringSet(
+                    GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+                ).orEmpty()
+                preferences.edit()
+                    .putStringSet(
+                        GeofenceTransitionReceiver.ACTIVE_ZONES,
+                        fresh - drasticExitIds,
+                    )
+                    .apply()
+            }
             app.recordLog("INFO", "יציאה מאזור מיקום לפי סלולר: כל התאים שנשמרו נעלמו")
         }
         val dateTime = now.atZone(zoneId)
@@ -235,8 +245,18 @@ internal object StageTenAutomation {
             presetById[preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE)]?.homeMode
         } else null
         val quotaDecision = try {
-            evaluateQuotas(app, now, zone).also {
-                if (preferences.contains(PREF_QUOTA_ERROR)) {
+            evaluateQuotas(app, now, zone).also { decision ->
+                // A malformed quota is skipped, never fatal to the
+                // others, but it must stay visible instead of silently
+                // not enforcing.
+                if (decision.invalidRuleIds.isNotEmpty()) {
+                    preferences.edit().putString(
+                        PREF_QUOTA_ERROR,
+                        "מכסת זמן יומית פגומה דולגה (מזהים: " +
+                            decision.invalidRuleIds.sorted().joinToString() +
+                            "); שאר המכסות ממשיכות לפעול. תקנו או מחקו אותה.",
+                    ).apply()
+                } else if (preferences.contains(PREF_QUOTA_ERROR)) {
                     preferences.edit().remove(PREF_QUOTA_ERROR).apply()
                 }
             }

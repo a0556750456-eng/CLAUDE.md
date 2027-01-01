@@ -26,6 +26,22 @@ class LogPrivacyTest {
     }
 
     @Test
+    fun sanitizeRemovesAttemptedDomainsAndUrls() {
+        val sanitized = ErrorReporting.sanitize(
+            "DNS blocked for secret-site.example.com and www.bank.co.il:443 " +
+                "opened https://private.example.org/path?q=1 and xn--nxasmq6b.example " +
+                "log line: query for sub.domain-example.net failed",
+        )
+        assertFalse(sanitized.contains("secret-site"))
+        assertFalse(sanitized.contains("bank.co.il"))
+        assertFalse(sanitized.contains("private.example.org"))
+        assertFalse(sanitized.contains("xn--"))
+        assertFalse(sanitized.contains("domain-example"))
+        assertTrue(sanitized.contains("[domain]"))
+        assertTrue(sanitized.contains("[url]"))
+    }
+
+    @Test
     fun sanitizeKeepsHebrewVersionAndClassNames() {
         val text = "הפעלת VPN נכשלה בגרסה 1.4.7 com.manul.lock.Foo::class"
         assertEquals(text, ErrorReporting.sanitize(text))

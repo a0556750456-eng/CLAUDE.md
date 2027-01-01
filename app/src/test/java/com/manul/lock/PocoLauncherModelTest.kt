@@ -432,4 +432,197 @@ class PocoLauncherModelTest {
             ),
         )
     }
+
+    @Test fun deletePageRemovesFolderMembersAndShiftsDefault() {
+        var state = PocoLauncherState(pageCount = 3, defaultPage = 2)
+        state = PocoLauncherModel.add(state, app("keep", 2, 0, 0))!!
+        val folder = PocoLauncherItem(
+            id = "folder:1", kind = PocoItemKind.FOLDER, page = 1, row = 0, column = 0,
+            title = "Tools", members = listOf("calc"),
+        )
+        state = PocoLauncherModel.add(state, folder)!!
+        state = PocoLauncherModel.addAtFirstFree(
+            state,
+            PocoLauncherItem(
+                id = "folder-app:folder:1:calc", kind = PocoItemKind.APP,
+                surface = PocoSurface.FOLDER, folderId = "folder:1", packageName = "calc",
+            ),
+        )!!
+        val deleted = PocoLauncherModel.deletePage(state, 1)
+        assertEquals(2, deleted.pageCount)
+        assertEquals(1, deleted.defaultPage)
+        assertEquals(1, deleted.item("app:keep")!!.page)
+        // No orphan member record left to block re-adding the app.
+        assertTrue(deleted.items.none { it.packageName == "calc" })
+        assertNotNull(PocoLauncherModel.add(deleted, app("calc", 0, 0, 0)))
+    }
+
+    @Test fun allHiddenPageDisappearsButEmptyPageStays() {
+        var state = PocoLauncherState(pageCount = 3)
+        state = PocoLauncherModel.add(state, app("a", 0, 0, 0))!!
+        state = PocoLauncherModel.add(state, app("hidden", 1, 0, 0))!!
+        state = PocoLauncherModel.add(state, app("b", 2, 0, 0))!!
+        val layout = pocoDisplayLayout(state, 4, 6, hiddenItemIds = setOf("app:hidden"))
+        assertEquals(2, layout.pageCount)
+        assertEquals(listOf(0, 2), layout.displayPageLogicalPages)
+        assertEquals(1, layout.placements["app:b"]!!.page)
+        // Stored state untouched: unhiding brings the page back.
+        assertEquals(3, pocoDisplayLayout(state, 4, 6).pageCount)
+        // A genuinely empty user page still shows.
+        val withEmpty = state.copy(
+            items = state.items.filterNot { it.id == "app:hidden" },
+        )
+        assertEquals(3, pocoDisplayLayout(withEmpty, 4, 6).pageCount)
+    }
+
+    @Test fun gridChangeShrinkingDockSpillsInsteadOfDeleting() {
+        var state = PocoLauncherState(grid = PocoGridSpec(4, 6, dockColumns = 6))
+        repeat(6) { index ->
+            state = PocoLauncherModel.add(
+                state,
+                PocoLauncherItem(
+                    id = "app:d$index", kind = PocoItemKind.APP,
+                    surface = PocoSurface.DOCK, column = index, packageName = "d$index",
+                ),
+            )!!
+        }
+        val changed = PocoLauncherModel.changeGrid(state, PocoGridSpec(4, 6, dockColumns = 4))
+        assertEquals(6, changed.items.size)
+        assertEquals(4, changed.dockItems().size)
+        assertEquals(2, changed.items.count { it.surface == PocoSurface.HOME })
+    }
+
+    @Test fun arrangeIconsKeepsOversizeWidget() {
+        val widget = PocoLauncherItem(
+            id = "widget:9", kind = PocoItemKind.WIDGET, spanX = 6, spanY = 9,
+            widgetId = 9, widgetProvider = "com.example/.W", packageName = "com.example",
+        )
+        val state = PocoLauncherState(items = listOf(widget), pageCount = 1)
+        val arranged = PocoLauncherModel.arrangeIcons(state)
+        assertEquals(1, arranged.items.size)
+        assertEquals(4, arranged.item("widget:9")!!.spanX)
+        assertEquals(6, arranged.item("widget:9")!!.spanY)
+    }
+
+    @Test fun dragWithWidgetAndHiddenLandsAndNeverFails() {
+        var state = PocoLauncherState(grid = PocoGridSpec(4, 6), pageCount = 1)
+        state = PocoLauncherModel.add(
+            state,
+            PocoLauncherItem(
+                id = "widget:1", kind = PocoItemKind.WIDGET, page = 0, row = 0, column = 0,
+                spanX = 2, spanY = 2, widgetId = 1,
+                widgetProvider = "com.example/.W", packageName = "com.example",
+            ),
+        )!!
+        state = PocoLauncherModel.add(state, app("hidden", 0, 0, 2))!!
+        state = PocoLauncherModel.add(state, app("a", 0, 0, 3))!!
+        state = PocoLauncherModel.add(state, app("b", 0, 1, 0))!!
+        val hidden = setOf("app:hidden")
+        // Display: widget (0,0) 2x2, a (0,2), b (0,3). Dropping b on
+        // a's display cell swaps them exactly, widget notwithstanding.
+        val moved = PocoLauncherModel.moveHomeItemToDisplayCell(
+            state, "app:b", logicalPage = 0, displayPage = 0,
+            hiddenItemIds = hidden, columns = 4, rows = 6,
+            targetRow = 0, targetColumn = 2,
+        )!!
+        val layout = pocoDisplayLayout(moved, 4, 6, hidden)
+        assertEquals(0, layout.placements["app:b"]!!.row)
+        assertEquals(2, layout.placements["app:b"]!!.column)
+        // Hidden record untouched for exact return.
+        assertEquals(2, moved.item("app:hidden")!!.column)
+        // Dragging the widget itself on such a page must not fail.
+        assertNotNull(
+            PocoLauncherModel.moveHomeItemToDisplayCell(
+                state, "widget:1", logicalPage = 0, displayPage = 0,
+                hiddenItemIds = hidden, columns = 4, rows = 6,
+                targetRow = 2, targetColumn = 0,
+            ),
+        )
+    }
+
+    @Test fun drawerAddLandsInExactDisplayCellWithHidden() {
+        var state = PocoLauncherState(grid = PocoGridSpec(4, 6), pageCount = 1)
+        state = PocoLauncherModel.add(state, app("hidden", 0, 0, 0))!!
+        state = PocoLauncherModel.add(state, app("a", 0, 0, 1))!!
+        state = PocoLauncherModel.add(state, app("b", 0, 0, 2))!!
+        val hidden = setOf("app:hidden")
+        // Display: a (0,0), b (0,1); drop the new app on (0,2).
+        val added = PocoLauncherModel.addHomeItemAtDisplayCell(
+            state, app("new", 0, 0, 0), logicalPage = 0, displayPage = 0,
+            hiddenItemIds = hidden, columns = 4, rows = 6,
+            targetRow = 0, targetColumn = 2,
+        )!!
+        val layout = pocoDisplayLayout(added, 4, 6, hidden)
+        assertEquals(0, layout.placements["app:new"]!!.row)
+        assertEquals(2, layout.placements["app:new"]!!.column)
+        assertEquals(0, added.item("app:hidden")!!.column)
+    }
+
+    @Test fun drawerAddToStoredFullPageWithHiddenIsRefused() {
+        var state = PocoLauncherState(grid = PocoGridSpec(3, 4), pageCount = 1)
+        repeat(12) { index ->
+            state = PocoLauncherModel.addAtFirstFree(state, app("app$index", 0, 0, 0))!!
+        }
+        // One hidden app leaves a visible empty display cell, but no
+        // stored cell is free without stealing the hidden place.
+        val added = PocoLauncherModel.addHomeItemAtDisplayCell(
+            state, app("new", 0, 0, 0), logicalPage = 0, displayPage = 0,
+            hiddenItemIds = setOf("app:app0"), columns = 3, rows = 4,
+            targetRow = 3, targetColumn = 2,
+        )
+        assertNull(added)
+    }
+
+    @Test fun dockMoveUsesDisplaySlotWithHidden() {
+        var state = PocoLauncherState(grid = PocoGridSpec(4, 6, dockColumns = 5))
+        listOf("d0", "hidden", "d2", "d3").forEachIndexed { index, pkg ->
+            state = PocoLauncherModel.add(
+                state,
+                PocoLauncherItem(
+                    id = "app:$pkg", kind = PocoItemKind.APP,
+                    surface = PocoSurface.DOCK, column = index, packageName = pkg,
+                ),
+            )!!
+        }
+        val hidden = setOf("app:hidden")
+        val moved = PocoLauncherModel.moveDockItemToDisplayColumn(
+            state, "app:d3", hidden, targetColumn = 1,
+        )!!
+        val visible = moved.dockItems().filter { it.id !in hidden }
+        assertEquals(1, visible.indexOfFirst { it.id == "app:d3" })
+        assertEquals(1, moved.item("app:hidden")!!.column)
+    }
+
+    @Test fun addAppsToFolderMovesFromHome() {
+        var state = PocoLauncherState(pageCount = 1)
+        state = PocoLauncherModel.add(state, app("calc", 0, 0, 0))!!
+        state = PocoLauncherModel.add(
+            state,
+            PocoLauncherItem(
+                id = "folder:1", kind = PocoItemKind.FOLDER, page = 0, row = 0, column = 1,
+                title = "Tools",
+            ),
+        )!!
+        val next = PocoLauncherModel.addAppsToFolder(state, "folder:1", listOf("calc"))
+        assertEquals(PocoSurface.FOLDER, next.items.single { it.packageName == "calc" }.surface)
+        assertEquals(listOf("calc"), next.item("folder:1")!!.members)
+        // Already a member: unchanged.
+        assertEquals(next, PocoLauncherModel.addAppsToFolder(next, "folder:1", listOf("calc")))
+    }
+
+    @Test fun decodeBoundsCraftedLayout() {
+        val crafted = """{"columns":4,"rows":6,"dockColumns":5,"pageCount":999999,
+            "defaultPage":999999,"initialized":true,"items":[
+            {"id":"app:a","kind":"APP","surface":"HOME","page":999999,"row":999999,
+             "column":999999,"spanX":999999,"spanY":999999,"packageName":"a","order":0},
+            {"id":"folder-app:gone:x","kind":"APP","surface":"FOLDER",
+             "folderId":"folder:gone","packageName":"x","order":1}]} """
+        val decoded = PocoLauncherModel.decode(crafted)!!
+        assertTrue(decoded.pageCount <= PocoLauncherModel.MAX_PAGE + 1)
+        assertNotNull(decoded.item("app:a"))
+        // Orphan folder member dropped, not kept to block re-adding.
+        assertTrue(decoded.items.none { it.packageName == "x" })
+        // Oversized input rejected whole.
+        assertNull(PocoLauncherModel.decode("x".repeat(PocoLauncherModel.MAX_LAYOUT_CHARS + 1)))
+    }
 }

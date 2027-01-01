@@ -863,23 +863,35 @@ class AppLockAccessibilityService : AccessibilityService() {
     @Volatile private var cachedEnabled = false
     @Volatile private var cachedLockedPackages: Set<String> = emptySet()
     @Volatile private var cachedInputMethodPackages: Set<String> = emptySet()
-    private var preferencesListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    // One listener instance for the service's whole life, plus the
+    // exact preferences it was registered on. Creating a fresh
+    // listener on every onServiceConnected (rebinds reuse the service
+    // instance) leaked the previous one: only the last was ever
+    // unregistered, so dead listeners kept refreshing cached policy.
+    private val preferencesListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            if (key == null || key == AppLockStore.KEY_ENABLED ||
+                key == AppLockStore.KEY_PACKAGES
+            ) {
+                refreshCachedPolicy(prefs)
+            }
+        }
+    private var registeredPreferences: SharedPreferences? = null
+
+    private fun unregisterPreferencesListener() {
+        registeredPreferences?.unregisterOnSharedPreferenceChangeListener(preferencesListener)
+        registeredPreferences = null
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        unregisterPreferencesListener()
         val preferences = (applicationContext as? ManulApplication)?.securePreferences
         if (preferences != null) {
             refreshCachedPolicy(preferences)
-            val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-                if (key == null || key == AppLockStore.KEY_ENABLED ||
-                    key == AppLockStore.KEY_PACKAGES
-                ) {
-                    refreshCachedPolicy(prefs)
-                }
-            }
-            preferencesListener = listener
-            preferences.registerOnSharedPreferenceChangeListener(listener)
+            preferences.registerOnSharedPreferenceChangeListener(preferencesListener)
+            registeredPreferences = preferences
         }
         cachedInputMethodPackages = runCatching {
             (getSystemService(INPUT_METHOD_SERVICE)
@@ -894,16 +906,14 @@ class AppLockAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        unregisterPreferencesListener()
+        expiryHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        preferencesListener?.let { listener ->
-            (applicationContext as? ManulApplication)?.securePreferences
-                ?.unregisterOnSharedPreferenceChangeListener(listener)
-        }
-        preferencesListener = null
+        unregisterPreferencesListener()
         expiryHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         super.onDestroy()
@@ -984,6 +994,10 @@ class AppLockAccessibilityService : AccessibilityService() {
         // service and with it all app-lock enforcement.
         try {
             handleAccessibilityEvent(event)
+        } catch (error: StackOverflowError) {
+            // Defense in depth (fresh-log StackOverflow): a stack
+            // overflow in one event must not kill app-lock enforcement.
+            android.util.Log.e("ManulAppLock", "Accessibility event overflowed", error)
         } catch (error: Exception) {
             android.util.Log.e("ManulAppLock", "Accessibility event failed", error)
             runCatching {

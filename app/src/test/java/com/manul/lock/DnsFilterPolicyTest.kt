@@ -215,6 +215,21 @@ class DnsFilterPolicyTest {
         assertEquals(setOf("valid.example.com"), parsed)
     }
 
+    @Test
+    fun oversizedListFailsInsteadOfSilentlyTruncating() {
+        val lines = (1..10).map { "host$it.example.com" }.asSequence()
+        val failure = runCatching {
+            DnsFilterListWorker.parseDomainLines(lines, maxDomains = 5)
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        // Duplicates do not count toward the cap.
+        val deduped = DnsFilterListWorker.parseDomainLines(
+            sequenceOf("a.example.com", "a.example.com", "b.example.com"),
+            maxDomains = 2,
+        )
+        assertEquals(setOf("a.example.com", "b.example.com"), deduped)
+    }
+
 
     @Test
     fun aliExpressFilteredAppKeepsInternetAndBlockedAppBlocksDns() {

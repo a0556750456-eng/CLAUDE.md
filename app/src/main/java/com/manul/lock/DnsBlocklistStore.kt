@@ -2,6 +2,7 @@ package com.manul.lock
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import java.io.File
 import java.io.IOException
 
@@ -10,7 +11,7 @@ internal object DnsBlocklistStore {
     private const val DIRECTORY = "blocklists"
 
     /** Hard cap per category: a corrupt/oversized file must never OOM the VPN (issues #75/#76). */
-    private const val MAX_DOMAINS_PER_CATEGORY = 600_000
+    internal const val MAX_DOMAINS_PER_CATEGORY = 600_000
 
     private fun listFile(context: Context, categoryId: String): File =
         File(File(context.filesDir, DIRECTORY), "$categoryId.txt")
@@ -38,10 +39,21 @@ internal object DnsBlocklistStore {
                 for (domain in domains) {
                     val normalized = DnsFilterPolicy.normalizeDomain(domain)
                     if (normalized.isBlank() || !seen.add(normalized)) continue
+                    if (written >= MAX_DOMAINS_PER_CATEGORY) {
+                        // Never silently truncate: a partial list
+                        // reported as a successful refresh leaves the
+                        // tail domains unblocked with no sign. Fail
+                        // the save so the previous list stays and the
+                        // refresh is visibly partial/failed.
+                        throw IOException(
+                            "DNS list $categoryId exceeds the " +
+                                "$MAX_DOMAINS_PER_CATEGORY-domain limit; " +
+                                "previous list kept instead of truncating.",
+                        )
+                    }
                     writer.write(normalized)
                     writer.newLine()
                     written++
-                    if (written >= MAX_DOMAINS_PER_CATEGORY) break
                 }
             }
             if (!temporary.renameTo(target)) {
@@ -89,12 +101,27 @@ internal object DnsBlocklistStore {
         var emitted = 0
         if (file.isFile && file.length() > 0) {
             try {
-                file.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                    for (line in lines) {
+                file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
                         val normalized = DnsFilterPolicy.normalizeDomain(line)
                         if (normalized.isBlank()) continue
+                        if (emitted >= MAX_DOMAINS_PER_CATEGORY) {
+                            // A list file from an older build can
+                            // exceed today's cap. Loading a prefix is
+                            // the memory-safe choice, but it must be
+                            // visible, never a silent truncation.
+                            Log.w(
+                                "DnsBlocklistStore",
+                                "DNS list $categoryId exceeds the " +
+                                    "$MAX_DOMAINS_PER_CATEGORY-domain limit; " +
+                                    "only the first part is loaded. " +
+                                    "Refresh the list to repair it.",
+                            )
+                            break
+                        }
                         consumer(normalized)
-                        if (++emitted >= MAX_DOMAINS_PER_CATEGORY) break
+                        emitted++
                     }
                 }
             } catch (error: Exception) {

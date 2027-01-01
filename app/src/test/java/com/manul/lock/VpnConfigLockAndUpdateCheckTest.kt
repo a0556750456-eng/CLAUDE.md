@@ -133,7 +133,13 @@ class VpnConfigLockAndUpdateCheckTest {
     fun githubHostsStayPermanentAllowlisted() {
         assertTrue(PermanentHttps.isPermanentHost("api.github.com"))
         assertTrue(PermanentHttps.isPermanentHost("github.com"))
-        assertTrue(DnsFilterPolicy.isPermanentAllowed("api.github.com"))
+        // Exact hosts for Manul itself only; no all-app exemption.
+        assertFalse(DnsFilterPolicy.isPermanentAllowed("api.github.com"))
+        assertTrue(
+            DnsFilterPolicy.isPermanentAllowed(
+                "api.github.com", listOf("com.manul.lock"),
+            ),
+        )
         assertFalse(PermanentHttps.isPermanentHost("example.com"))
         assertFalse(PermanentHttps.isPermanentHost("notgithub.com"))
     }

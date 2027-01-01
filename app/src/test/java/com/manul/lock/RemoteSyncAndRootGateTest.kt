@@ -63,4 +63,14 @@ class RemoteSyncAndRootGateTest {
             rootAdminGate(true, false, "APPROVED", 500L, 1_000L),
         )
     }
+
+    @Test
+    fun approvalWithoutExpiryIsNotPermanent() {
+        // Fail closed: APPROVED with no expires_at must ask again,
+        // never pair forever on a grant with no end.
+        assertEquals(
+            RootAdminGate.REQUEST_ROOT_ADMIN,
+            rootAdminGate(true, false, "APPROVED", null, 1_000L),
+        )
+    }
 }

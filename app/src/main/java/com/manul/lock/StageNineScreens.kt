@@ -1402,8 +1402,11 @@ internal fun StageNineScreen(
                                             latest == null -> if (hebrew) {
                                                 "מסך הבית מותקן ($installed); לא נמצא עדכון."
                                             } else "Manul Home $installed; no update found."
-                                            latest.tag.substringAfterLast('.') ==
-                                                installed.substringAfterLast('.') ->
+                                            // versionCode, not tag text: a
+                                            // candidate that cannot install
+                                            // over the current Home (channel
+                                            // switch) is not an update.
+                                            !HomeUpdater.isUpdateAvailable(context, latest) ->
                                                 if (hebrew) "מסך הבית מעודכן ($installed)."
                                                 else "Manul Home is up to date ($installed)."
                                             else -> if (hebrew) {

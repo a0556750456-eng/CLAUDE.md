@@ -112,6 +112,31 @@ internal object QuickTileSupport {
         }.getOrDefault(false)
     }
 
+    /**
+     * Opens the system hotspot/tethering settings. This is the honest
+     * fallback when Android refuses a programmatic hotspot toggle
+     * (API 36+ enforces TETHER_PRIVILEGED): the tile must not be a dead
+     * button. Never from Lock Task: Settings is not allowlisted there
+     * and opening it would be an escape hatch; the caller explains the
+     * master-password exit instead.
+     */
+    fun openTetherSettings(context: Context): Boolean {
+        if (isLockTaskActive(context)) return false
+        for (action in tetherSettingsActions()) {
+            val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolved = runCatching {
+                context.packageManager.resolveActivity(intent, 0)
+            }.getOrNull()
+            if (resolved == null) continue
+            if (runCatching { context.startActivity(intent); true }
+                    .getOrDefault(false)
+            ) {
+                return true
+            }
+        }
+        return openConnectivityPanel(context, wifiOnly = false)
+    }
+
     /** Logs one precise, sanitized tile failure for the error log. */
     fun logFailure(
         context: Context,
@@ -286,3 +311,15 @@ internal fun readKioskTileGrants(context: Context): KioskTileGrants {
             PackageManager.PERMISSION_GRANTED,
     )
 }
+
+/**
+ * Settings actions that land on the hotspot/tethering screen, best
+ * first. `android.settings.TETHER_SETTINGS` is honoured by AOSP and
+ * the major OEM skins (Xiaomi/Samsung included) even though it is not
+ * a public Settings constant on every release; wireless settings is
+ * the documented fallback.
+ */
+internal fun tetherSettingsActions(): List<String> = listOf(
+    "android.settings.TETHER_SETTINGS",
+    Settings.ACTION_WIRELESS_SETTINGS,
+)

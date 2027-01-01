@@ -5,6 +5,7 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -34,6 +35,30 @@ import java.util.Locale
 
 private const val GOOGLE_LOGIN_URL = "https://accounts.google.com/EmbeddedSetup"
 
+/**
+ * Wipes every WebView session trace in the app. CookieManager and
+ * WebStorage are process-wide singletons shared by all WebViews, so
+ * clearing only the oauth_token cookie (the old behaviour) left the
+ * full Google session (SID and friends, localStorage) alive for the
+ * next WebView anyone opened. [onCleared] runs after the async cookie
+ * removal finishes, so a fresh login page never loads on top of the
+ * previous account's session.
+ */
+private fun clearWebViewSessionData(webView: WebView?, onCleared: () -> Unit = {}) {
+    webView?.apply {
+        clearCache(true)
+        clearHistory()
+        clearFormData()
+        clearSslPreferences()
+    }
+    WebStorage.getInstance().deleteAllData()
+    val cookies = CookieManager.getInstance()
+    cookies.removeAllCookies {
+        cookies.flush()
+        onCleared()
+    }
+}
+
 @Composable
 fun GoogleLoginScreen(
     hebrew: Boolean,
@@ -50,22 +75,17 @@ fun GoogleLoginScreen(
     DisposableEffect(Unit) {
         onDispose {
             disposed = true
-            webView?.apply {
-                stopLoading()
-                loadUrl("about:blank")
-                destroy()
-            }
-            val cookies = CookieManager.getInstance()
-            listOf("", "; Domain=.google.com").forEach { domain ->
-                cookies.setCookie(
-                    GOOGLE_LOGIN_URL,
-                    "oauth_token=; Max-Age=0; Path=/; Secure; HttpOnly$domain",
-                ) { cleared ->
-                    if (cleared != true) android.util.Log.w("GoogleLogin", "Could not clear the sign-in cookie.")
-                    cookies.flush()
-                }
-            }
+            val view = webView
             webView = null
+            view?.apply {
+                stopLoading()
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                loadUrl("about:blank")
+            }
+            // Full session wipe, not just oauth_token: no Google
+            // session may survive into the next WebView.
+            clearWebViewSessionData(view)
+            view?.destroy()
         }
     }
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -77,7 +97,11 @@ fun GoogleLoginScreen(
             Text(error, color = MaterialTheme.colorScheme.error)
             Button(onClick = {
                 submitted = false
-                webView?.loadUrl(GOOGLE_LOGIN_URL)
+                val view = webView
+                // Retry from a clean session, not the failed one.
+                clearWebViewSessionData(view) {
+                    if (!disposed) view?.loadUrl(GOOGLE_LOGIN_URL)
+                }
             }, enabled = !busy) {
                 Text(if (hebrew) "נסה שוב" else "Try again")
             }
@@ -140,7 +164,12 @@ fun GoogleLoginScreen(
                             }
                         }
                     }
-                    loadUrl(GOOGLE_LOGIN_URL)
+                    // Load only after any previous WebView session
+                    // in the app is fully cleared, so this login
+                    // never starts already signed in as someone else.
+                    clearWebViewSessionData(this) {
+                        if (!disposed) loadUrl(GOOGLE_LOGIN_URL)
+                    }
                 }
             },
         )

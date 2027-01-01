@@ -17,7 +17,13 @@
         <package android:name="com.manul.lock" />
     </queries>
 
+    <!-- No cloud/device-transfer backup: the stored layout includes
+         the exact places of hidden apps, and backing it up by default
+         would leak their existence and positions off the device. -->
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"

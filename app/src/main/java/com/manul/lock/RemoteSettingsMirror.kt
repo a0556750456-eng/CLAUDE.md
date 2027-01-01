@@ -536,30 +536,52 @@ internal object RemoteSettingsMirror {
         val admin = manulAdminComponent(context)
         val previousPackage = dpm.getAlwaysOnVpnPackage(admin)
         val previousPref = readBoolean(preferences, entry)
+        val previousLockdown = runCatching {
+            dpm.isAlwaysOnVpnLockdownEnabled(admin)
+        }.getOrDefault(false)
         if (enabled && !preferences.contains("always_on_vpn_restore_package")) {
             check(
                 preferences.edit()
                     .putString("always_on_vpn_restore_package", previousPackage ?: "")
+                    .putBoolean("always_on_vpn_restore_lockdown", previousLockdown)
                     .commit(),
             ) { "Could not save the original always-on VPN package." }
         }
         val restorePackage = preferences.getString("always_on_vpn_restore_package", "")
             ?.takeIf { it.isNotBlank() }
+        val restoreLockdown = restorePackage != null &&
+            preferences.getBoolean("always_on_vpn_restore_lockdown", false)
         try {
             dpm.setAlwaysOnVpnPackage(
                 admin,
                 if (enabled) context.packageName else restorePackage,
-                false,
+                // Lockdown only in Strict (all traffic in tunnel);
+                // disabling restores the snapshot exactly.
+                if (enabled) {
+                    ManulVpnLockSupport.desiredAlwaysOnLockdown(
+                        alwaysOn = true,
+                        strictNetFree = preferences.getBoolean(
+                            DnsFilterPolicy.PREF_STRICT_NETFREE, false,
+                        ),
+                    )
+                } else {
+                    restoreLockdown
+                },
             )
             val actual = dpm.getAlwaysOnVpnPackage(admin)
             check(actual == if (enabled) context.packageName else restorePackage) {
                 "Android did not apply the always-on VPN policy."
             }
             val editor = preferences.edit().putBoolean(entry.preferenceKey, enabled)
-            if (!enabled) editor.remove("always_on_vpn_restore_package")
+            if (!enabled) {
+                editor.remove("always_on_vpn_restore_package")
+                    .remove("always_on_vpn_restore_lockdown")
+            }
             check(editor.commit()) { "Could not save mirrored setting ${entry.id}." }
         } catch (error: Exception) {
-            runCatching { dpm.setAlwaysOnVpnPackage(admin, previousPackage, false) }
+            runCatching {
+                dpm.setAlwaysOnVpnPackage(admin, previousPackage, previousLockdown)
+            }
             runCatching {
                 preferences.edit().putBoolean(entry.preferenceKey, previousPref).commit()
             }

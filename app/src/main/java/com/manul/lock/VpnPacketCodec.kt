@@ -32,6 +32,19 @@ internal object VpnPacketCodec {
         bytes[offset + 1] = value.toByte()
     }
 
+    /** True when a DNS response has the TC (truncated) bit set. */
+    fun isTruncatedDnsResponse(response: ByteArray): Boolean =
+        response.size >= 4 && readU16(response, 2) and 0x0200 != 0
+
+    /** DNS-over-TCP framing: two-byte big-endian length, then the message. */
+    fun dnsTcpFrame(query: ByteArray): ByteArray {
+        require(query.size in 1..65535)
+        val frame = ByteArray(query.size + 2)
+        writeU16(frame, 0, query.size)
+        query.copyInto(frame, 2)
+        return frame
+    }
+
     fun parseIpv4(packet: ByteArray, length: Int): VpnDnsPacket? {
         if (length < 28 || length > packet.size || (packet[0].toInt() and 0xf0) != 0x40 ||
             (packet[9].toInt() and 0xff) != 17

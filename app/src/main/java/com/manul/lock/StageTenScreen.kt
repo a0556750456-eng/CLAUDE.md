@@ -1826,18 +1826,6 @@ private fun StageTenContent(
                         }
                         scope.launch {
                             try {
-                                app.database.geofenceZoneDao().saveGroup(groupId, newZones)
-                                preferences.edit()
-                                    .putBoolean(CellZoneManager.enabledKey(groupId), zoneCellOnly)
-                                    .putStringSet(CellZoneManager.prefKey(groupId), if (zoneCellOnly) CellZoneManager.currentCells(context) else emptySet())
-                                    .apply()
-                                runCatching {
-                                    GeofenceAutomation.syncLocationLock(
-                                        context,
-                                        zones.count { it.effectiveGroupId != groupId && it.enabled } +
-                                            newZones.count { it.enabled },
-                                    )
-                                }
                                 val oldGroup = zones.filter { it.effectiveGroupId == groupId }
                                 val oldById = oldGroup.associateBy { it.id }
                                 val newIds = newZones.mapTo(mutableSetOf()) { it.id }
@@ -1855,18 +1843,47 @@ private fun StageTenContent(
                                             previous.effectiveRadiusMeters != updated.effectiveRadiusMeters
                                     }
                                 }
+                                app.database.geofenceZoneDao().saveGroup(groupId, newZones)
+                                // Never capture the cells visible here:
+                                // editing from another place saved that
+                                // place's cells and caused false drastic
+                                // exits. Capture is on GPS-proven entry
+                                // only; unchanged fence keeps its set.
+                                preferences.edit()
+                                    .putBoolean(CellZoneManager.enabledKey(groupId), zoneCellOnly)
+                                    .putStringSet(
+                                        CellZoneManager.prefKey(groupId),
+                                        CellZoneManager.capturedCellsOnSave(
+                                            existingCells = preferences.getStringSet(
+                                                CellZoneManager.prefKey(groupId), emptySet(),
+                                            ).orEmpty(),
+                                            cellularEnabled = zoneCellOnly,
+                                            fenceChanged = changedFenceIds.isNotEmpty() ||
+                                                removedIds.isNotEmpty(),
+                                        ),
+                                    )
+                                    .apply()
+                                runCatching {
+                                    GeofenceAutomation.syncLocationLock(
+                                        context,
+                                        zones.count { it.effectiveGroupId != groupId && it.enabled } +
+                                            newZones.count { it.enabled },
+                                    )
+                                }
                                 val activeIdsToClear = if (savedEnabled) {
                                     removedIds + changedFenceIds
                                 } else {
                                     newIds + removedIds
                                 }
                                 if (activeIdsToClear.isNotEmpty()) {
-                                    val active = preferences.getStringSet(
-                                        GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
-                                    ).orEmpty() - activeIdsToClear
-                                    preferences.edit()
-                                        .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active)
-                                        .apply()
+                                    synchronized(GeofenceTransitionReceiver.activeZonesLock) {
+                                        val active = preferences.getStringSet(
+                                            GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+                                        ).orEmpty() - activeIdsToClear
+                                        preferences.edit()
+                                            .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, active)
+                                            .apply()
+                                    }
                                 }
                                 val wasEnabled = editingZoneEnabled
                                 showZoneEditor = false

@@ -64,6 +64,18 @@ internal fun resolveHomeMembership(
 internal fun loadKioskFolders(preferences: SharedPreferences): Map<String, Set<String>> =
     emptyMap()
 
+/**
+ * The standalone Home app has no master-password store of its own
+ * (Manul's lives in Manul's private data), so there is nothing to
+ * verify here -- same rule as a Manul install with no master
+ * password set. Inside Manul, the real check runs against Manul's
+ * preferences before a legacy plain backup is accepted.
+ */
+internal fun freshAdminPasswordOk(
+    preferences: SharedPreferences,
+    password: String,
+): Boolean = true
+
 internal fun validLockedUrl(value: String): Boolean =
     value.startsWith("https://") || value.startsWith("http://")
 

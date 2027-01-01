@@ -670,7 +670,11 @@ internal object FullRestore {
                     val restorePackage = preferences
                         .getString("always_on_vpn_restore_package", "")
                         ?.takeIf { it.isNotBlank() && it != appContext.packageName }
-                    dpm.setAlwaysOnVpnPackage(admin, restorePackage, false)
+                    // Exact restore: the previous package's lockdown
+                    // too, not a hardcoded false.
+                    val restoreLockdown = restorePackage != null &&
+                        preferences.getBoolean("always_on_vpn_restore_lockdown", false)
+                    dpm.setAlwaysOnVpnPackage(admin, restorePackage, restoreLockdown)
                     check(dpm.getAlwaysOnVpnPackage(admin) == restorePackage) {
                         t("Android לא שחרר את Always-on VPN של מנעול.", "Android did not release Manul's Always-on VPN.")
                     }

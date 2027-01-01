@@ -1478,69 +1478,32 @@ internal fun PocoFullLauncher(
                         },
                         onMove = { item, row, column ->
                             if (!settings.lockLayout && row == Int.MAX_VALUE / 2) {
-                                // Exact dock slot: the occupant is whoever
-                                // owns that stored column, never whoever
-                                // happens to sit at that visible index
-                                // after compaction. Empty slot = move
-                                // there and stay there, gaps included.
-                                val dockColumn = column.coerceIn(0, state.grid.dockColumns - 1)
-                                val occupant = state.dockItems()
-                                    .firstOrNull { it.column == dockColumn && it.id != item.id }
-                                    ?.takeIf { it.id !in hiddenItemIds }
+                                // Dropped on the dock strip: column is
+                                // the DISPLAY dock slot (visible items
+                                // compact around hidden ones).
                                 persist(
-                                    when {
-                                        occupant != null ->
-                                            PocoLauncherModel.swap(state, item.id, occupant.id)
-                                        else -> PocoLauncherModel.move(
-                                            state, item.id, 0, 0, dockColumn, PocoSurface.DOCK,
-                                        )
-                                    },
+                                    PocoLauncherModel.moveDockItemToDisplayColumn(
+                                        state, item.id, hiddenItemIds,
+                                        column.coerceIn(0, state.grid.dockColumns - 1),
+                                    ),
                                 )
                             } else if (!layoutLocked) {
                                 val logicalPage = displayLayout.displayPageLogicalPages
                                     .getOrElse(page) { item.page }
                                 // Drop target is a DISPLAY cell: with
-                                // hidden apps the display is compacted,
-                                // so the occupant must be found in the
-                                // display layout, not the stored cells.
-                                val occupantPlacement = displayLayout.placements.values
-                                    .firstOrNull { placement ->
-                                        placement.itemId != item.id && placement.page == page &&
-                                            row in placement.row until placement.row + placement.spanY &&
-                                            column in placement.column until placement.column + placement.spanX
-                                    }
-                                val target = occupantPlacement?.let { state.item(it.itemId) }
-                                val pageHasHidden = state.homePage(logicalPage)
-                                    .any { it.id in hiddenItemIds }
+                                // hidden apps the display is compacted
+                                // and a widget may share the page. The
+                                // model simulates candidates through
+                                // the display layout so the icon lands
+                                // in the exact cell under the finger
+                                // without touching hidden records.
                                 persist(
-                                    when {
-                                        // Dragging one icon onto another
-                                        // swaps their places, always.
-                                        target != null ->
-                                            PocoLauncherModel.swap(state, item.id, target.id)
-                                        pageHasHidden -> {
-                                            // Empty compact cell: reorder
-                                            // the visible sequence; hidden
-                                            // cells stay reserved untouched.
-                                            val visibleIds = displayLayout.placements.values
-                                                .filter { it.page == page }
-                                                .sortedWith(compareBy({ it.row }, { it.column }))
-                                                .map { it.itemId }
-                                            val without = visibleIds - item.id
-                                            val insertAt = (row * displayLayout.columns + column)
-                                                .coerceIn(0, without.size)
-                                            val reordered = without.toMutableList()
-                                                .apply { add(insertAt, item.id) }
-                                            PocoLauncherModel.reorderVisibleHome(
-                                                state, logicalPage, reordered,
-                                            )
-                                        }
-                                        else -> PocoLauncherModel.move(
-                                            state, item.id, logicalPage,
-                                            row.coerceIn(0, state.grid.rows - item.spanY),
-                                            column.coerceIn(0, state.grid.columns - item.spanX),
-                                        )
-                                    },
+                                    PocoLauncherModel.moveHomeItemToDisplayCell(
+                                        state, item.id, logicalPage, page,
+                                        hiddenItemIds,
+                                        displayLayout.columns, displayLayout.rows,
+                                        row, column,
+                                    ),
                                 )
                             }
                         },
@@ -1609,12 +1572,21 @@ internal fun PocoFullLauncher(
                         onWallpapers = { wallpapersOpen = true },
                         onSettings = { if (standaloneHome) settingsOpen = true else onSettingsRequest() },
                         onAddPage = {
-                            persist(state.copy(pageCount = state.pageCount + 1))
-                            scope.launch { pagerState.animateScrollToPage(displayLayout.pageCount) }
+                            if (state.pageCount <= PocoLauncherModel.MAX_PAGE) {
+                                persist(state.copy(pageCount = state.pageCount + 1))
+                                scope.launch { pagerState.animateScrollToPage(displayLayout.pageCount) }
+                            }
                         },
                         onDeletePage = { page ->
                             if (state.pageCount > 1) {
-                                persist(deletePocoPage(state, page))
+                                // Widgets on the page must leave the
+                                // widget host too, and folder members
+                                // of folders on the page must not
+                                // survive as orphans (model handles).
+                                state.homePage(page)
+                                    .filter { it.kind == PocoItemKind.WIDGET }
+                                    .forEach { deleteWidgetIds(context, it) }
+                                persist(PocoLauncherModel.deletePage(state, page))
                             }
                         },
                         onDefaultPage = { page -> persist(state.copy(defaultPage = page)) },
@@ -1673,7 +1645,9 @@ internal fun PocoFullLauncher(
                 state = state,
                 hiddenItemIds = hiddenItemIds,
                 catalog = catalogByPackage,
-                settings = surfaceSettings,
+                settings = surfaceSettings.copy(
+                    columns = effectiveGrid.first, rows = effectiveGrid.second,
+                ),
                 hebrew = hebrew,
                 onOpen = { item ->
                     if (editOpen) menuItem = item else openItem(item)
@@ -1693,43 +1667,31 @@ internal fun PocoFullLauncher(
                         else { globalSearchKeyboard = true; globalSearchOpen = true }
                     },
                 onDragToHome = { item, row, column ->
-                    // Exact Home cell under the drop point on the
-                    // current page; swap with its occupant, never
-                    // first-free at the top.
+                    // Exact DISPLAY Home cell under the drop point on
+                    // the current page, hidden compaction included.
                     val page = displayLayout.displayPageLogicalPages
                         .getOrElse(pagerState.currentPage) { item.page }
-                    val targetRow = row.coerceIn(0, state.grid.rows - item.spanY)
-                    val targetColumn = column.coerceIn(0, state.grid.columns - item.spanX)
-                    val occupant = state.homePage(page).firstOrNull { other ->
-                        other.id != item.id && other.id !in hiddenItemIds &&
-                            targetRow in other.row until other.row + other.spanY &&
-                            targetColumn in other.column until other.column + other.spanX
-                    }
                     persist(
-                        if (occupant != null) {
-                            PocoLauncherModel.swap(state, item.id, occupant.id)
-                        } else {
-                            PocoLauncherModel.move(
-                                state, item.id, page, targetRow, targetColumn, PocoSurface.HOME,
-                            )
-                        },
+                        PocoLauncherModel.moveHomeItemToDisplayCell(
+                            state, item.id, page, pagerState.currentPage,
+                            hiddenItemIds,
+                            displayLayout.columns, displayLayout.rows,
+                            row.coerceIn(0, displayLayout.rows - item.spanY),
+                            column.coerceIn(0, displayLayout.columns - item.spanX),
+                        ),
                     )
                 },
                 onDragDock = { item, targetColumn ->
-                    // Exact dock column under the drop point, however
-                    // far: swap with that slot's occupant or move into
-                    // the empty slot and stay there.
-                    val column = targetColumn.coerceIn(0, state.grid.dockColumns - 1)
-                    val occupant = state.dockItems()
-                        .firstOrNull { it.column == column && it.id != item.id }
-                        ?.takeIf { it.id !in hiddenItemIds }
+                    // Exact DISPLAY dock slot under the drop point,
+                    // however far, hidden compaction included.
                     persist(
-                        if (occupant != null) {
-                            PocoLauncherModel.swap(state, item.id, occupant.id)
-                        } else {
-                            PocoLauncherModel.move(
-                                state, item.id, 0, 0, column, PocoSurface.DOCK,
-                            )
+                        PocoLauncherModel.moveDockItemToDisplayColumn(
+                            state, item.id, hiddenItemIds,
+                            targetColumn.coerceIn(0, state.grid.dockColumns - 1),
+                        ),
+                    )
+                },
+            )
                         },
                     )
                 },
@@ -1919,9 +1881,12 @@ internal fun PocoFullLauncher(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        // Show every saved side app (up to 12, the
+                        // column scrolls); saving 12 but showing 8
+                        // made the last four unreachable.
                         chosen.mapNotNull { pkg ->
                             catalogByPackage[pkg]?.takeIf { !it.blocked }
-                        }.take(8).forEach { appState ->
+                        }.take(12).forEach { appState ->
                             Box(
                                 Modifier.combinedClickable(
                                     onClick = {
@@ -1958,6 +1923,18 @@ internal fun PocoFullLauncher(
             }
         }
         if (sidePickerOpen) {
+            fun toggleSideApp(pkg: String) {
+                when {
+                    pkg in sideApps -> saveSideApps(sideApps - pkg)
+                    sideApps.size >= 12 -> Toast.makeText(
+                        context,
+                        if (hebrew) "אפשר עד 12 אפליקציות בתפריט הצד"
+                        else "Up to 12 side-menu apps",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    else -> saveSideApps(sideApps + pkg)
+                }
+            }
             AlertDialog(
                 onDismissRequest = { sidePickerOpen = false },
                 title = { Text(if (hebrew) "אפליקציות בתפריט הצד" else "Side menu apps") },
@@ -1970,9 +1947,7 @@ internal fun PocoFullLauncher(
                             val pkg = appState.app.packageName
                             Row(
                                 Modifier.fillMaxWidth().clickable {
-                                    saveSideApps(
-                                        if (pkg in sideApps) sideApps - pkg else sideApps + pkg,
-                                    )
+                                    toggleSideApp(pkg)
                                 }.padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1980,7 +1955,7 @@ internal fun PocoFullLauncher(
                                 Spacer(Modifier.width(10.dp))
                                 Text(appState.app.label, Modifier.weight(1f))
                                 Checkbox(checked = pkg in sideApps, onCheckedChange = {
-                                    saveSideApps(if (pkg in sideApps) sideApps - pkg else sideApps + pkg)
+                                    toggleSideApp(pkg)
                                 })
                             }
                         }
@@ -2046,7 +2021,9 @@ internal fun PocoFullLauncher(
             PocoDrawer(
                 preferences = preferences,
                 catalog = visibleCatalog,
-                settings = surfaceSettings,
+                settings = surfaceSettings.copy(
+                    columns = effectiveGrid.first, rows = effectiveGrid.second,
+                ),
                 hebrew = hebrew,
                 readOnly = multiKiosk,
                 onClose = { drawerOpen = false },
@@ -2059,21 +2036,79 @@ internal fun PocoFullLauncher(
                 },
                 onSettings = { if (standaloneHome) settingsOpen = true else onSettingsRequest() },
                 onDragAdd = { app, surface, row, column ->
-                    // Exact slot under the drop point, in the dock or
-                    // on the current Home page -- never first-free at
-                    // the top/first slot. An app already placed swaps
-                    // with the occupant; a new app takes the slot and
-                    // the occupant moves to the first free cell.
+                    // Exact DISPLAY slot under the drop point, in the
+                    // dock or on the current Home page -- never
+                    // first-free at the top/first slot, and never a
+                    // stored cell that hidden compaction has moved.
                     drawerOpen = false
                     val page = displayLayout.displayPageLogicalPages
                         .getOrElse(pagerState.currentPage) { 0 }
-                    val targetRow = if (surface == PocoSurface.DOCK) 0
-                        else row.coerceIn(0, state.grid.rows - 1)
-                    val targetColumn = column.coerceIn(
-                        0,
-                        (if (surface == PocoSurface.DOCK) state.grid.dockColumns
-                        else state.grid.columns) - 1,
-                    )
+                    val existingRecord = state.items.firstOrNull {
+                        it.kind == PocoItemKind.APP && it.packageName == app.packageName
+                    }
+                    // An app that lives in a folder moves out of it
+                    // (cancelling a one-app folder) instead of getting
+                    // a second record on Home/dock.
+                    val baseState = if (existingRecord?.surface == PocoSurface.FOLDER) {
+                        PocoLauncherModel.removeFolderMember(state, existingRecord.id)
+                    } else state
+                    val existing = existingRecord?.takeIf {
+                        it.surface != PocoSurface.FOLDER
+                    }
+                    val next = when {
+                        surface == PocoSurface.DOCK && existing != null ->
+                            PocoLauncherModel.moveDockItemToDisplayColumn(
+                                baseState, existing.id, hiddenItemIds,
+                                column.coerceIn(0, state.grid.dockColumns - 1),
+                            )
+                        surface == PocoSurface.DOCK ->
+                            PocoLauncherModel.addDockItemAtDisplayColumn(
+                                state,
+                                PocoLauncherItem(
+                                    id = "app:${app.packageName}", kind = PocoItemKind.APP,
+                                    packageName = app.packageName, title = app.label,
+                                    order = state.items.size,
+                                ),
+                                hiddenItemIds,
+                                column.coerceIn(0, state.grid.dockColumns - 1),
+                            )
+                        existing != null ->
+                            PocoLauncherModel.moveHomeItemToDisplayCell(
+                                state, existing.id, page, pagerState.currentPage,
+                                hiddenItemIds,
+                                displayLayout.columns, displayLayout.rows,
+                                row.coerceIn(0, displayLayout.rows - 1),
+                                column.coerceIn(0, displayLayout.columns - 1),
+                            )
+                        else ->
+                            PocoLauncherModel.addHomeItemAtDisplayCell(
+                                state,
+                                PocoLauncherItem(
+                                    id = "app:${app.packageName}", kind = PocoItemKind.APP,
+                                    packageName = app.packageName, title = app.label,
+                                    order = state.items.size,
+                                ),
+                                page, pagerState.currentPage, hiddenItemIds,
+                                displayLayout.columns, displayLayout.rows,
+                                row.coerceIn(0, displayLayout.rows - 1),
+                                column.coerceIn(0, displayLayout.columns - 1),
+                            )
+                    }
+                    if (next != null) {
+                        persist(next)
+                    } else {
+                        // The page is full once hidden apps' reserved
+                        // places are counted; say so instead of
+                        // silently placing the app elsewhere.
+                        Toast.makeText(
+                            context,
+                            if (hebrew) "אין מקום פנוי בעמוד הזה"
+                            else "No free place on this page",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                },
+            )
                     val existing = state.items.firstOrNull {
                         it.kind == PocoItemKind.APP && it.packageName == app.packageName &&
                             it.surface != PocoSurface.FOLDER
@@ -2185,20 +2220,20 @@ internal fun PocoFullLauncher(
                     persist(next)
                 },
                 onAddApps = { packages ->
-                    var next = state
-                    packages.forEach { pkg ->
-                        if (next.items.none { it.packageName == pkg }) {
-                            next = PocoLauncherModel.addAtFirstFree(
-                                next,
-                                PocoLauncherItem(
-                                    id = "folder-app:$folderId:$pkg", kind = PocoItemKind.APP,
-                                    surface = PocoSurface.FOLDER, folderId = folderId,
-                                    packageName = pkg, order = next.items.size,
-                                ),
-                            ) ?: next
-                        }
+                    // Moves the app into the folder from Home/dock/
+                    // another folder; clicking an app that already
+                    // had a Home record used to do nothing at all.
+                    val next = PocoLauncherModel.addAppsToFolder(state, folderId, packages)
+                    if (next != state) {
+                        persist(next)
+                    } else {
+                        Toast.makeText(
+                            context,
+                            if (hebrew) "האפליקציה כבר בתיקייה או שהתיקייה מלאה"
+                            else "Already in the folder, or the folder is full",
+                            Toast.LENGTH_SHORT,
+                        ).show()
                     }
-                    persist(next)
                 },
                 availableApps = visibleCatalog.filter { !it.blocked }.map { it.app },
                 readOnly = multiKiosk,
@@ -2411,22 +2446,6 @@ private fun seedPocoState(
         widgets = widgets,
         grid = PocoGridSpec(settings.columns, settings.rows),
         widgetSpans = widgetSpans,
-    )
-}
-
-private fun deletePocoPage(state: PocoLauncherState, page: Int): PocoLauncherState {
-    val items = state.items.mapNotNull { item ->
-        when {
-            item.surface != PocoSurface.HOME -> item
-            item.page == page -> null
-            item.page > page -> item.copy(page = item.page - 1)
-            else -> item
-        }
-    }
-    return state.copy(
-        items = items,
-        pageCount = maxOf(1, state.pageCount - 1),
-        defaultPage = state.defaultPage.coerceIn(0, maxOf(0, state.pageCount - 2)),
     )
 }
 
@@ -3321,7 +3340,11 @@ private fun PocoDock(
                                             val cellPx = dockHomeCellPx
                                             when {
                                                 dockDragY < -cellPx * 0.6f -> {
-                                                    val targetColumn = (((item.column +
+                                                    // Base on the DISPLAY slot
+                                                    // (loop column), not the
+                                                    // stored column: with a
+                                                    // hidden dock app they differ.
+                                                    val targetColumn = (((column +
                                                         dockDragX / slotPx) *
                                                         settings.columns /
                                                         state.grid.dockColumns).roundToInt())
@@ -3335,7 +3358,7 @@ private fun PocoDock(
                                                 kotlin.math.abs(dockDragX) > slotPx * 0.35f ->
                                                     onDragDock(
                                                         item,
-                                                        (item.column +
+                                                        (column +
                                                             (dockDragX / slotPx).roundToInt())
                                                             .coerceIn(0, state.grid.dockColumns - 1),
                                                     )
@@ -4168,7 +4191,10 @@ private fun PocoFolderDialog(
                     Text(if (hebrew) "הוסף אפליקציות" else "Add apps")
                 }
                 if (adding && !readOnly) {
-                    val existing = members.mapNotNull { it.packageName }.toSet()
+                    // All members, hidden included: offering a hidden
+                    // member again would reveal it and do nothing.
+                    val existing = state.folderItems(folder.id)
+                        .mapNotNull { it.packageName }.toSet()
                     LazyColumn(Modifier.heightIn(max = 280.dp)) {
                         items(availableApps.filter { it.packageName !in existing },
                             key = { it.packageName }) { app ->
@@ -4448,6 +4474,8 @@ private fun PocoLauncherSettingsDialog(
     var showRestore by remember { mutableStateOf(false) }
     val iconPacks = remember { availableIconPacks(context) }
     var backupPassword by remember { mutableStateOf("") }
+    var adminPassword by remember { mutableStateOf("") }
+    var restoreError by remember { mutableStateOf<String?>(null) }
     fun backupKey(salt: ByteArray): javax.crypto.spec.SecretKeySpec {
         val spec = javax.crypto.spec.PBEKeySpec(
             backupPassword.toCharArray(), salt, 120_000, 256,
@@ -4472,11 +4500,18 @@ private fun PocoLauncherSettingsDialog(
         return "MANUL-BACKUP-2:" + b64(salt) + ":" + b64(iv) + ":" + b64(out)
     }
     fun unprotectBackup(text: String?): String? {
-        if (text == null) return null
-        if (text.startsWith("MANUL-BACKUP-2:")) {
+        restoreError = null
+        val trimmed = text?.trim().orEmpty()
+        if (trimmed.isBlank() || trimmed.length > 4_000_000) {
+            restoreError = if (hebrew) "הקובץ ריק, פגום או גדול מדי, שום דבר לא שוחזר"
+            else "Empty, damaged or oversized file; nothing was restored"
+            return null
+        }
+        if (trimmed.startsWith("MANUL-BACKUP-2:")) {
             if (backupPassword.isBlank()) return null
             return runCatching {
-                val parts = text.removePrefix("MANUL-BACKUP-2:").split(":")
+                val parts = trimmed.removePrefix("MANUL-BACKUP-2:").split(":")
+                require(parts.size == 3 && parts[0].length <= 64 && parts[1].length <= 64)
                 fun unb64(value: String) =
                     android.util.Base64.decode(value, android.util.Base64.NO_WRAP)
                 val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
@@ -4487,18 +4522,31 @@ private fun PocoLauncherSettingsDialog(
                 String(cipher.doFinal(unb64(parts[2])))
             }.getOrNull()
         }
-        if (!text.startsWith("MANUL-BACKUP-1:")) return text
-        if (backupPassword.isBlank()) return null
-        return runCatching {
-            val key = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(backupPassword.toByteArray())
-            val bytes = android.util.Base64.decode(
-                text.removePrefix("MANUL-BACKUP-1:"), android.util.Base64.NO_WRAP,
-            )
-            String(ByteArray(bytes.size) { i ->
-                (bytes[i].toInt() xor key[i % key.size].toInt()).toByte()
-            })
-        }.getOrNull()
+        if (trimmed.startsWith("MANUL-BACKUP-1:")) {
+            if (backupPassword.isBlank()) return null
+            return runCatching {
+                val key = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(backupPassword.toByteArray())
+                val bytes = android.util.Base64.decode(
+                    trimmed.removePrefix("MANUL-BACKUP-1:"), android.util.Base64.NO_WRAP,
+                )
+                String(ByteArray(bytes.size) { i ->
+                    (bytes[i].toInt() xor key[i % key.size].toInt()).toByte()
+                })
+            }.getOrNull()
+        }
+        // Legacy plain (unencrypted) backup: accepted only behind a
+        // fresh master-password check, like the settings backup.
+        // Encrypted backups above are unchanged.
+        if (!freshAdminPasswordOk(preferences, adminPassword)) {
+            restoreError = if (hebrew) {
+                "גיבוי ישן לא מוצפן דורש סיסמת מנהל נכונה, שום דבר לא שוחזר"
+            } else {
+                "An old unencrypted backup needs the correct master password; nothing was restored"
+            }
+            return null
+        }
+        return trimmed
     }
     fun backupKeyAllowed(key: String): Boolean {
         val lower = key.lowercase()
@@ -4538,30 +4586,81 @@ private fun PocoLauncherSettingsDialog(
         }
         return PocoLauncherModel.encode(state) + "\n---MANUL-PREFS---\n" + lines.joinToString("\n")
     }
-    fun restoreFullBackup(text: String?) {
-        if (text == null) return
+    /**
+     * Restore and report honestly: full success only when the layout
+     * decoded and every preference line applied. A damaged layout
+     * aborts everything; skipped/invalid lines make it partial.
+     */
+    fun restoreFullBackup(text: String?): String {
+        if (text == null) {
+            return restoreError ?: if (hebrew) {
+                "הסיסמה שגויה או הקובץ פגום, שום דבר לא שוחזר"
+            } else {
+                "Wrong password or damaged file; nothing was restored"
+            }
+        }
         val layoutPart = text.substringBefore("\n---MANUL-PREFS---")
-        PocoLauncherModel.decode(layoutPart)?.let(onRestoreState)
+        val restoredLayout = PocoLauncherModel.decode(layoutPart)
+            ?: return if (hebrew) {
+                "הסידור בקובץ פגום, שום דבר לא שוחזר"
+            } else {
+                "The layout in the file is damaged; nothing was restored"
+            }
         val prefsPart = text.substringAfter("---MANUL-PREFS---\n", "")
+        var applied = 0
+        var skipped = 0
         if (prefsPart.isNotBlank()) {
+            val lines = prefsPart.lines().filter { it.isNotBlank() }
+            if (lines.size > 2_000) {
+                return if (hebrew) "הקובץ גדול מדי, שום דבר לא שוחזר"
+                else "The file is too large; nothing was restored"
+            }
             val editor = preferences.edit()
-            prefsPart.lines().forEach { line ->
+            lines.forEach { line ->
                 val parts = line.split("|", limit = 3)
-                if (parts.size == 3 && backupKeyAllowed(parts[0])) {
-                    val (key, type, value) = parts
-                    when (type) {
-                        "S" -> editor.putString(key, value.replace("\\n", "\n"))
-                        "B" -> editor.putBoolean(key, value.toBoolean())
-                        "I" -> value.toIntOrNull()?.let { editor.putInt(key, it) }
-                        "L" -> value.toLongOrNull()?.let { editor.putLong(key, it) }
-                        "F" -> value.toFloatOrNull()?.let { editor.putFloat(key, it) }
-                        "T" -> editor.putStringSet(
-                            key, value.split(",").filter { it.isNotBlank() }.toSet(),
-                        )
+                if (parts.size != 3 || !backupKeyAllowed(parts[0]) ||
+                    parts[0].length > 200 || parts[2].length > 2_100_000
+                ) {
+                    skipped++
+                    return@forEach
+                }
+                val (key, type, value) = parts
+                val ok = when (type) {
+                    "S" -> { editor.putString(key, value.replace("\\n", "\n")); true }
+                    "B" -> when (value) {
+                        "true" -> { editor.putBoolean(key, true); true }
+                        "false" -> { editor.putBoolean(key, false); true }
+                        else -> false
                     }
+                    "I" -> value.toIntOrNull()?.let { editor.putInt(key, it); true } ?: false
+                    "L" -> value.toLongOrNull()?.let { editor.putLong(key, it); true } ?: false
+                    "F" -> value.toFloatOrNull()?.let { editor.putFloat(key, it); true } ?: false
+                    "T" -> {
+                        val entries = value.split(",").filter { it.isNotBlank() }
+                        if (entries.size <= 2_000 && entries.all { it.length <= 500 }) {
+                            editor.putStringSet(key, entries.toSet()); true
+                        } else false
+                    }
+                    else -> false
+                }
+                if (ok) applied++ else skipped++
+            }
+            if (!editor.commit()) {
+                return if (hebrew) {
+                    "שמירת ההגדרות נכשלה, הסידור לא שוחזר"
+                } else {
+                    "Saving the settings failed; the layout was not restored"
                 }
             }
-            editor.apply()
+        }
+        onRestoreState(restoredLayout)
+        return when {
+            skipped == 0 -> if (hebrew) "הגיבוי שוחזר" else "Backup restored"
+            else -> if (hebrew) {
+                "הגיבוי שוחזר חלקית: הסידור ו-$applied הגדרות שוחזרו, $skipped דולגו"
+            } else {
+                "Backup partially restored: layout and $applied settings restored, $skipped skipped"
+            }
         }
     }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -4598,24 +4697,24 @@ private fun PocoLauncherSettingsDialog(
         ExternalResultPending.active = false
         if (uri != null) {
             val text = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val reader = stream.bufferedReader()
+                    val out = StringBuilder()
+                    val buffer = CharArray(8_192)
+                    while (true) {
+                        val read = reader.read(buffer)
+                        if (read < 0) break
+                        require(out.length + read <= 4_000_000) { "Backup too large" }
+                        out.append(buffer, 0, read)
+                    }
+                    out.toString()
+                }
             }.getOrNull()
-            val plain = unprotectBackup(text)
-            if (plain == null) {
-                Toast.makeText(
-                    context,
-                    if (hebrew) "הסיסמה שגויה או הקובץ פגום, שום דבר לא שוחזר"
-                    else "Wrong password or damaged file; nothing was restored",
-                    Toast.LENGTH_LONG,
-                ).show()
-            } else {
-                restoreFullBackup(plain)
-                Toast.makeText(
-                    context,
-                    if (hebrew) "הגיבוי שוחזר" else "Backup restored",
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
+            Toast.makeText(
+                context,
+                restoreFullBackup(unprotectBackup(text)),
+                Toast.LENGTH_LONG,
+            ).show()
         }
     }
     Dialog(onDismissRequest = onClose) {
@@ -5011,8 +5110,19 @@ private fun PocoLauncherSettingsDialog(
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     label = {
                         Text(
-                            if (hebrew) "סיסמת מנהל לגיבוי (ריק = בלי סיסמה)"
-                            else "Admin password for backup (empty = none)",
+                            if (hebrew) "סיסמת גיבוי (4+ תווים, חובה)"
+                            else "Backup password (4+ chars, required)",
+                        )
+                    },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+                OutlinedTextField(
+                    value = adminPassword, onValueChange = { adminPassword = it },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = {
+                        Text(
+                            if (hebrew) "סיסמת מנהל (רק לשחזור גיבוי ישן לא מוצפן)"
+                            else "Master password (only for an old unencrypted backup)",
                         )
                     },
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
@@ -5030,13 +5140,18 @@ private fun PocoLauncherSettingsDialog(
                 }
                 if (showRestore) {
                     OutlinedTextField(
-                        value = restoreText, onValueChange = { restoreText = it },
+                        value = restoreText,
+                        onValueChange = { restoreText = it.take(4_000_000) },
                         modifier = Modifier.fillMaxWidth().height(110.dp),
                         label = { Text(if (hebrew) "גיבוי סידור" else "Layout backup") },
                     )
                     Button(
                         onClick = {
-                            restoreFullBackup(unprotectBackup(restoreText))
+                            Toast.makeText(
+                                context,
+                                restoreFullBackup(unprotectBackup(restoreText)),
+                                Toast.LENGTH_LONG,
+                            ).show()
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (hebrew) "שחזר סידור" else "Restore layout") }
@@ -5795,9 +5910,25 @@ internal fun manulExperimentAssetName(assetNames: List<String>): String? =
  */
 private fun downloadAndInstallManulExperiment(context: Context, hebrew: Boolean): String {
     val found = runCatching {
-        val text = java.net.URL(
+        // PermanentHttps, not a plain connection: with Manul's own
+        // filtering VPN up, a plain connection's DNS goes through the
+        // tunnel and this install path stalls exactly like the update
+        // check did (#193). Exact GitHub hosts only.
+        val releasesConnection = PermanentHttps.open(
             "https://api.github.com/repos/a0556750456-eng/CLAUDE.md/releases?per_page=15",
-        ).openStream().bufferedReader().use { it.readText() }
+        ).apply {
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+        }
+        val text = try {
+            check(releasesConnection.responseCode in 200..299) {
+                "GitHub API returned HTTP ${releasesConnection.responseCode}"
+            }
+            releasesConnection.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            releasesConnection.disconnect()
+        }
         val releases = org.json.JSONArray(text)
         var result: Pair<String, String>? = null
         for (i in 0 until releases.length()) {
@@ -5823,8 +5954,26 @@ private fun downloadAndInstallManulExperiment(context: Context, hebrew: Boolean)
     } else "No Manul experiment build found to download."
     return try {
         val file = java.io.File(context.cacheDir, "manul-experiment-install.apk")
-        java.net.URL(found.second).openStream().use { input ->
-            file.outputStream().use { output -> input.copyTo(output) }
+        val assetUrl = java.net.URL(found.second)
+        check(
+            assetUrl.protocol == "https" && assetUrl.host == "github.com" &&
+                assetUrl.path.startsWith(
+                    "/a0556750456-eng/CLAUDE.md/releases/download/",
+                ),
+        ) { "release APK URL is not a trusted GitHub HTTPS URL" }
+        val downloadConnection = PermanentHttps.open(assetUrl).apply {
+            connectTimeout = 20_000
+            readTimeout = 30_000
+        }
+        try {
+            check(downloadConnection.responseCode in 200..299) {
+                "APK download returned HTTP ${downloadConnection.responseCode}"
+            }
+            downloadConnection.inputStream.use { input ->
+                file.outputStream().use { output -> input.copyTo(output) }
+            }
+        } finally {
+            downloadConnection.disconnect()
         }
         check(file.length() > 1_000_000L) { "downloaded file is too small" }
         val installer = context.packageManager.packageInstaller

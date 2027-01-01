@@ -890,9 +890,24 @@ internal fun DnsFilteringScreen(
                         .commit(),
                 ) { "Could not snapshot the previous Always-on VPN." }
             }
-            devicePolicyManager.setAlwaysOnVpnPackage(adminComponent, context.packageName, false)
+            // Lockdown only in Strict, where the tunnel carries all
+            // traffic: there a tunnel drop must fail closed instead
+            // of leaking unfiltered. In split-DNS mode lockdown
+            // would block all non-tunnel traffic, so it stays off.
+            val desiredLockdown = ManulVpnLockSupport.desiredAlwaysOnLockdown(
+                alwaysOn = true,
+                strictNetFree = preferences.getBoolean(
+                    DnsFilterPolicy.PREF_STRICT_NETFREE, false,
+                ),
+            )
+            devicePolicyManager.setAlwaysOnVpnPackage(
+                adminComponent, context.packageName, desiredLockdown,
+            )
             check(
-                devicePolicyManager.getAlwaysOnVpnPackage(adminComponent) == context.packageName,
+                devicePolicyManager.getAlwaysOnVpnPackage(adminComponent) == context.packageName &&
+                    (!desiredLockdown || runCatching {
+                        devicePolicyManager.isAlwaysOnVpnLockdownEnabled(adminComponent)
+                    }.getOrDefault(false)),
             ) { "Android did not apply Always-on VPN." }
             if (!commitOrStatus(
                     preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, true),

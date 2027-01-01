@@ -23,6 +23,8 @@ data class GitHubRelease(
     val repositoryName: String,
     val expectedSha256: String?,
     val assetSizeBytes: Long,
+    /** Parsed from the release notes ("versionCode N"), when present. */
+    val candidateVersionCode: Long? = null,
 )
 
 object GitHubUpdateManager {
@@ -65,22 +67,16 @@ object GitHubUpdateManager {
         repo: String,
         token: String?,
     ): GitHubRelease {
-        val releasesUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=30"
-        val connection = PermanentHttps.open(releasesUrl).apply {
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            requestMethod = "GET"
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
-            token?.takeIf(String::isNotBlank)?.let { setRequestProperty("Authorization", "Bearer $it") }
-        }
-        try {
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                throw IllegalStateException("GitHub API returned HTTP $status")
-            }
-            val releases = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
-            val versionTag = Regex("""[vV]?\d+(\.\d+)*(-[0-9A-Za-z.-]+)?""")
+        val versionTag = Regex("""[vV]?\d+(\.\d+)*(-[0-9A-Za-z.-]+)?""")
+        // Paginate: after many experiment/test releases the newest
+        // Stable fell off the first page (per_page=30) and the Stable
+        // check reported "no stable release" / missed it entirely.
+        // Pages are newest-first; stop once the channel has a
+        // candidate, the pages run out, or the cap is hit.
+        val channelReleases = mutableListOf<org.json.JSONObject>()
+        var page = 1
+        while (true) {
+            val releases = fetchReleasesPage(owner, repo, token, page)
             val eligible = (0 until releases.length())
                 .map { releases.getJSONObject(it) }
                 .filter { !it.optBoolean("draft", true) }
@@ -101,61 +97,117 @@ object GitHubUpdateManager {
             // Keep channels strictly separate. A prerelease channel must
             // never silently install a stable release, or the selected mode
             // would not match the user's expectation.
-            val channelReleases = if (channel == UpdateChannel.PREBUILD) {
+            channelReleases += if (channel == UpdateChannel.PREBUILD) {
                 eligible.filter { it.optBoolean("prerelease", false) }
             } else {
                 eligible.filterNot { it.optBoolean("prerelease", false) }
             }
-            val release = channelReleases.maxWithOrNull { left, right ->
-                compareReleaseVersions(
-                    left.getString("tag_name").removePrefix("v").removePrefix("V"),
-                    right.getString("tag_name").removePrefix("v").removePrefix("V"),
+            if (!shouldFetchNextReleasePage(
+                    pageSize = releases.length(),
+                    perPage = RELEASES_PER_PAGE,
+                    candidatesFound = channelReleases.isNotEmpty(),
+                    page = page,
+                    maxPages = MAX_RELEASE_PAGES,
                 )
-            }
-                ?: throw IllegalStateException(
-                    if (channel == UpdateChannel.PREBUILD) {
-                        "No prerelease build is available. Switch to the Stable channel or wait for a test build."
-                    } else {
-                        "No stable Manul release is published yet"
-                    },
-                )
-            val tagName = release.getString("tag_name")
-            val versionName = tagName.removePrefix("v").removePrefix("V")
-            val assets = release.getJSONArray("assets")
-            val assetList = (0 until assets.length()).map { assets.getJSONObject(it) }
-            // Experiment prereleases named the Manul APK manul-experiment.apk;
-            // accept it as a fallback so in-app update works on those too.
-            val apkAssetName = selectManulApkAssetName(assetList.map { it.optString("name") })
-                ?: throw IllegalStateException("Release $tagName has no Manul APK asset")
-            val apkAsset = assetList.first { it.optString("name") == apkAssetName }
-            val apkUrl = apkAsset.optString("browser_download_url").takeIf(String::isNotBlank)
-                ?: throw IllegalStateException("Release $tagName has no Manul APK download URL")
-            val assetUrl = URL(apkUrl)
-            if (
-                assetUrl.protocol != "https" ||
-                assetUrl.host != "github.com" ||
-                !assetUrl.path.startsWith("/$owner/$repo/releases/download/")
-            ) {
-                throw IllegalStateException("Release APK URL is not a trusted GitHub HTTPS URL")
-            }
-            val digest = apkAsset.optString("digest")
-                .removePrefix("sha256:")
-                .takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
-            return GitHubRelease(
-                tagName = tagName,
-                versionName = versionName,
-                releaseNotes = release.optString("body").ifBlank { "ללא הערות לגרסה זו." },
-                apkUrl = apkUrl,
-                hasUpdate = isNewerRelease(versionName, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
-                repositoryOwner = owner,
-                repositoryName = repo,
-                expectedSha256 = digest,
-                assetSizeBytes = apkAsset.optLong("size", 0L),
+            ) break
+            page++
+        }
+        val release = channelReleases.maxWithOrNull { left, right ->
+            compareReleaseVersions(
+                left.getString("tag_name").removePrefix("v").removePrefix("V"),
+                right.getString("tag_name").removePrefix("v").removePrefix("V"),
             )
+        }
+            ?: throw IllegalStateException(
+                if (channel == UpdateChannel.PREBUILD) {
+                    "No prerelease build is available. Switch to the Stable channel or wait for a test build."
+                } else {
+                    "No stable Manul release is published yet"
+                },
+            )
+        val tagName = release.getString("tag_name")
+        val versionName = tagName.removePrefix("v").removePrefix("V")
+        val assets = release.getJSONArray("assets")
+        val assetList = (0 until assets.length()).map { assets.getJSONObject(it) }
+        // Experiment prereleases named the Manul APK manul-experiment.apk;
+        // accept it as a fallback so in-app update works on those too.
+        val apkAssetName = selectManulApkAssetName(assetList.map { it.optString("name") })
+            ?: throw IllegalStateException("Release $tagName has no Manul APK asset")
+        val apkAsset = assetList.first { it.optString("name") == apkAssetName }
+        val apkUrl = apkAsset.optString("browser_download_url").takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("Release $tagName has no Manul APK download URL")
+        val assetUrl = URL(apkUrl)
+        if (
+            assetUrl.protocol != "https" ||
+            assetUrl.host != "github.com" ||
+            !assetUrl.path.startsWith("/$owner/$repo/releases/download/")
+        ) {
+            throw IllegalStateException("Release APK URL is not a trusted GitHub HTTPS URL")
+        }
+        val digest = apkAsset.optString("digest")
+            .removePrefix("sha256:")
+            .takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
+        val candidateVersionCode = parseReleaseVersionCode(release.optString("body"))
+        return GitHubRelease(
+            tagName = tagName,
+            versionName = versionName,
+            releaseNotes = release.optString("body").ifBlank { "ללא הערות לגרסה זו." },
+            apkUrl = apkUrl,
+            hasUpdate = isNewerRelease(
+                versionName, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                candidateVersionCode,
+            ),
+            repositoryOwner = owner,
+            repositoryName = repo,
+            expectedSha256 = digest,
+            assetSizeBytes = apkAsset.optLong("size", 0L),
+            candidateVersionCode = candidateVersionCode,
+        )
+    }
+
+    private fun fetchReleasesPage(
+        owner: String,
+        repo: String,
+        token: String?,
+        page: Int,
+    ): JSONArray {
+        val releasesUrl =
+            "https://api.github.com/repos/$owner/$repo/releases?per_page=$RELEASES_PER_PAGE&page=$page"
+        val connection = PermanentHttps.open(releasesUrl).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "Manul-Android/${BuildConfig.VERSION_NAME}")
+            token?.takeIf(String::isNotBlank)?.let { setRequestProperty("Authorization", "Bearer $it") }
+        }
+        try {
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw IllegalStateException("GitHub API returned HTTP $status")
+            }
+            return JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
         } finally {
             connection.disconnect()
         }
     }
+
+    internal const val RELEASES_PER_PAGE = 100
+    internal const val MAX_RELEASE_PAGES = 10
+
+    internal fun shouldFetchNextReleasePage(
+        pageSize: Int,
+        perPage: Int,
+        candidatesFound: Boolean,
+        page: Int,
+        maxPages: Int,
+    ): Boolean =
+        !candidatesFound && pageSize >= perPage && page < maxPages
+
+    /** CI writes "versionCode N" into every release's notes. */
+    internal fun parseReleaseVersionCode(body: String?): Long? =
+        body?.let { Regex("""versionCode\s+(\d+)""").find(it) }
+            ?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0 }
 
     fun downloadApk(
         context: Context,
@@ -224,6 +276,9 @@ object GitHubUpdateManager {
             require(archiveVersionCode > BuildConfig.VERSION_CODE) {
                 "Downloaded APK versionCode $archiveVersionCode is not newer than installed ${BuildConfig.VERSION_CODE}"
             }
+            require(
+                verifyArchiveSignature(context, destination, context.packageName),
+            ) { "Downloaded APK signature does not match the installed app" }
             if (release.expectedSha256 != null) {
                 val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha256.equals(release.expectedSha256, ignoreCase = true)) {
@@ -240,7 +295,7 @@ object GitHubUpdateManager {
         }
     }
 
-    private fun openApkConnection(
+    internal fun openApkConnection(
         initialUrl: URL,
         owner: String,
         repo: String,
@@ -312,11 +367,86 @@ object GitHubUpdateManager {
         candidateVersion: String,
         installedVersion: String,
         installedVersionCode: Int,
+        candidateVersionCode: Long? = null,
     ): Boolean {
         val candidateBuild = testBuildNumber(candidateVersion)
         if (candidateBuild != null) return 1000 + candidateBuild > installedVersionCode
+        // Exact installability when the notes carry the code: an
+        // experiment install (code 1000+run) offered a Stable whose
+        // versionName compared newer but whose versionCode was lower
+        // could never install -- Android rejects the downgrade after
+        // the download. Never offer what cannot install.
+        if (candidateVersionCode != null) {
+            return candidateVersionCode > installedVersionCode
+        }
+        // Stable candidate with unknown code on a test/experiment
+        // install: installability cannot be proven from the tag, so
+        // do not offer it.
+        if (testBuildNumber(installedVersion) != null) return false
         return compareVersions(candidateVersion, installedVersion) > 0
     }
+
+    /**
+     * True only when the archive's signing certificate(s) exactly
+     * match the installed [expectedPackage] (or Manul itself when
+     * that package is not installed yet -- Manul Home shares Manul's
+     * signing key). Checked before any install session is opened, so
+     * a wrong-key APK is rejected with a clear reason instead of
+     * failing inside the system installer. No key rotation lineage
+     * is used by this project; equality is the correct rule here.
+     */
+    internal fun verifyArchiveSignature(
+        context: Context,
+        archiveFile: File,
+        expectedPackage: String,
+    ): Boolean {
+        val archiveCerts = signingCertificateDigests(
+            context, archiveFile.absolutePath, archive = true,
+        ) ?: return false
+        if (archiveCerts.isEmpty()) return false
+        val installedCerts = signingCertificateDigests(context, expectedPackage, archive = false)
+            ?: signingCertificateDigests(context, context.packageName, archive = false)
+            ?: return false
+        return archiveCerts == installedCerts
+    }
+
+    private fun signingCertificateDigests(
+        context: Context,
+        pathOrPackage: String,
+        archive: Boolean,
+    ): Set<String>? = runCatching {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            if (archive) {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(pathOrPackage, flags)
+            } else {
+                pm.getPackageInfo(pathOrPackage, flags)
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val flags = android.content.pm.PackageManager.GET_SIGNATURES
+            if (archive) {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(pathOrPackage, flags)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pathOrPackage, flags)
+            }
+        } ?: return@runCatching null
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners.orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures.orEmpty()
+        }
+        signatures.map { signature ->
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(signature.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }.getOrNull()
 
     private fun compareVersions(left: String, right: String): Int {
         fun parse(value: String): Pair<List<Long>, List<String>?> {

@@ -29,7 +29,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.FileInputStream
@@ -273,20 +276,17 @@ internal object DnsFilterPolicy {
     )
 
     /**
-     * Permanent infrastructure allowlist: Manul's own Supabase backend
-     * (remote management / NFC verification) and GitHub (self-updates and
-     * release downloads) must never be blocked by any VPN/DNS rule —
-     * category lists, personal blacklist/keywords, per-app rules, a
-     * fully blocked app, or Strict NetFree. Checked first in evaluate().
-     * Suffix matching covers every subdomain (project ref, api, auth,
-     * storage, release assets, raw/codeload, avatars, ...).
+     * Permanent allowlist for EVERY app: only the Google Play
+     * install/update chain and address search (below). GitHub and
+     * Supabase used to sit here as whole suffixes, so any app --
+     * including a fully blocked one, and in Strict -- could reach
+     * every github.com/githubusercontent.com subdomain (gist, pages,
+     * user content) and every customer's *.supabase.co project.
+     * Manul's own update/management hosts are exact hosts exempted
+     * only for Manul's own package (see [isManulInfrastructureAllowed]);
+     * other apps get no exemption for them at all.
      */
     val permanentAllowlistDomains = setOf(
-        "supabase.co",
-        "supabase.com",
-        "github.com",
-        "githubusercontent.com",
-        "githubassets.com",
         // Google Play install/update chain, narrowly scoped (never all
         // of googleapis.com): the store API, the download CDN, sign-in
         // tokens, store icons, and Android's connectivity validation.
@@ -346,6 +346,42 @@ internal object DnsFilterPolicy {
 
     fun isPermanentAllowed(domain: String): Boolean =
         matchedRule(normalizeDomain(domain), permanentAllowlistDomains) != null
+
+    /** Manul's own packages; only they may use the infrastructure hosts. */
+    val manulPackages = setOf("com.manul.lock", "com.manul.home")
+
+    /**
+     * Exact update/management hosts (GitHub API + release download
+     * chain, raw blocklists, the configured Supabase project),
+     * exempt from every rule -- blocked app, Strict, categories --
+     * but only when the requesting app is Manul itself. An unknown
+     * owner (empty [packageNames]) gets no exemption, so callers must
+     * attribute the owner for these exact hosts even when no per-app
+     * rule is configured ([needsOwnerAttribution]): skipping
+     * attribution in the common no-per-app-rules case made this
+     * exemption unreachable, Strict blocked Manul's own update DNS,
+     * and the update then depended on the DoH fallback alone (#193).
+     */
+    fun isManulInfrastructureAllowed(
+        domain: String,
+        packageNames: List<String>,
+    ): Boolean =
+        packageNames.any { it in manulPackages } &&
+            PermanentHttps.isPermanentHost(normalizeDomain(domain))
+
+    /**
+     * Owner attribution (two IPC calls) is worth it when a per-app
+     * rule can change the decision, or when the domain is one of
+     * Manul's exact infrastructure hosts and only Manul itself may
+     * use the exemption. Every other query/flow skips it.
+     */
+    fun needsOwnerAttribution(hasPerAppRules: Boolean, domain: String): Boolean =
+        hasPerAppRules || PermanentHttps.isPermanentHost(normalizeDomain(domain))
+
+    /** Package-aware permanent check used by evaluate/full-traffic. */
+    fun isPermanentAllowed(domain: String, packageNames: List<String>): Boolean =
+        isPermanentAllowed(domain) ||
+            isManulInfrastructureAllowed(domain, packageNames)
 
     /** Login/API/CDN domains an app needs to work at all (e.g. AliExpress). */
     internal fun isEssentialConnectivityDomain(domain: String): Boolean =
@@ -720,8 +756,8 @@ internal object DnsFilterPolicy {
         activeBlocklistIndex: BlocklistIndex? = null,
     ): DnsDecision {
         val normalized = normalizeDomain(domain)
-        if (isPermanentAllowed(normalized)) {
-            return DnsDecision(false, normalized, "מותר", "רשימה לבנה קבועה: Supabase/GitHub/Google Play לעולם לא נחסמים")
+        if (isPermanentAllowed(normalized, packageNames)) {
+            return DnsDecision(false, normalized, "מותר", "רשימה לבנה קבועה: שרשרת עדכוני Google Play, ומארחי העדכון/ניהול המדויקים של מנעול עצמה בלבד")
         }
         if (policy.isPrivateDnsExempt(normalized)) {
             return DnsDecision(
@@ -954,6 +990,63 @@ internal object ManulVpnLockSupport {
     fun isOwned(preferences: android.content.SharedPreferences): Boolean =
         preferences.getBoolean(PREF_OWNED, false)
 
+    /**
+     * Always-on lockdown ("block connections without VPN") is only
+     * safe when the tunnel carries ALL apps' traffic: Strict NetFree.
+     * In split-tunnel DNS mode (and focused full-traffic) most traffic
+     * deliberately bypasses the tunnel, so lockdown would block the
+     * whole device instead of failing closed. There, a tunnel drop
+     * leaks only until Android restarts the always-on service, and
+     * the UI status says REVOKED/FAILED rather than claiming active.
+     * In Strict, lockdown makes a drop fail closed: no unfiltered
+     * traffic while the tunnel is down or restarting.
+     */
+    fun desiredAlwaysOnLockdown(alwaysOn: Boolean, strictNetFree: Boolean): Boolean =
+        alwaysOn && strictNetFree
+
+    fun desiredAlwaysOnLockdown(
+        preferences: android.content.SharedPreferences,
+    ): Boolean = desiredAlwaysOnLockdown(
+        preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false),
+        preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false),
+    )
+
+    private fun currentLockdown(
+        dpm: DevicePolicyManager,
+        admin: android.content.ComponentName,
+    ): Boolean = runCatching {
+        dpm.isAlwaysOnVpnLockdownEnabled(admin)
+    }.getOrDefault(false)
+
+    /**
+     * Lowers lockdown after the replacement (non-Strict) tunnel is
+     * already established, so turning Strict off never opens an
+     * unfiltered window between the old tunnel and the new one.
+     * Raising happens in [ensureCanStart], before establish, which
+     * is the fail-closed direction.
+     */
+    fun lowerLockdownAfterEstablish(
+        context: Context,
+        preferences: android.content.SharedPreferences,
+    ) {
+        if (desiredAlwaysOnLockdown(preferences)) return
+        if (!preferences.getBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, false)) return
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE)
+            as? DevicePolicyManager ?: return
+        val admin = manulAdminComponent(context)
+        val isOwner = dpm.isDeviceOwnerApp(context.packageName) ||
+            dpm.isProfileOwnerApp(context.packageName)
+        if (!isOwner) return
+        if (runCatching { dpm.getAlwaysOnVpnPackage(admin) }.getOrNull() !=
+            context.packageName
+        ) return
+        if (currentLockdown(dpm, admin)) {
+            runCatching {
+                dpm.setAlwaysOnVpnPackage(admin, context.packageName, false)
+            }
+        }
+    }
+
     /** True when Manul's VPN may start despite the VPN-settings lock. */
     fun ensureCanStart(
         context: Context,
@@ -970,13 +1063,26 @@ internal object ManulVpnLockSupport {
             dpm.getUserRestrictions(admin)
                 .getBoolean(UserManager.DISALLOW_CONFIG_VPN, false)
         }.getOrDefault(false)
-        if (!locked && !force) return true
+        val desiredLockdown = desiredAlwaysOnLockdown(preferences)
         val current = runCatching { dpm.getAlwaysOnVpnPackage(admin) }.getOrNull()
-        if (current == context.packageName) return true
+        if (current == context.packageName) {
+            // Already ours: raise lockdown before the Strict tunnel
+            // (re)establishes so a drop fails closed. Lowering is
+            // deferred until after establish (see
+            // lowerLockdownAfterEstablish). A failed raise must not
+            // silently leave Strict+Always-on without lockdown.
+            if (desiredLockdown && !currentLockdown(dpm, admin)) {
+                val raised = runCatching {
+                    dpm.setAlwaysOnVpnPackage(admin, context.packageName, true)
+                    currentLockdown(dpm, admin)
+                }.getOrDefault(false)
+                if (!raised) return false
+            }
+            return true
+        }
+        if (!locked && !force) return true
         if (!isOwned(preferences)) {
-            val lockdown = runCatching {
-                dpm.isAlwaysOnVpnLockdownEnabled(admin)
-            }.getOrDefault(false)
+            val lockdown = currentLockdown(dpm, admin)
             val saved = preferences.edit()
                 .putBoolean(PREF_OWNED, true)
                 .putString(PREF_RESTORE_PACKAGE, current ?: "")
@@ -985,11 +1091,12 @@ internal object ManulVpnLockSupport {
             if (!saved) return false
         }
         val applied = runCatching {
-            dpm.setAlwaysOnVpnPackage(admin, context.packageName, false)
+            dpm.setAlwaysOnVpnPackage(admin, context.packageName, desiredLockdown)
             true
         }.getOrDefault(false)
         val verified = runCatching { dpm.getAlwaysOnVpnPackage(admin) }.getOrNull()
-        return applied && verified == context.packageName
+        return applied && verified == context.packageName &&
+            (!desiredLockdown || currentLockdown(dpm, admin))
     }
 
     /** Releases the always-on assignment [ensureCanStart] took. */
@@ -1010,9 +1117,16 @@ internal object ManulVpnLockSupport {
         val restoreLockdown = preferences.getBoolean(PREF_RESTORE_LOCKDOWN, false)
         val current = runCatching { dpm.getAlwaysOnVpnPackage(admin) }.getOrNull()
         if (current == context.packageName) {
-            runCatching {
+            val restored = runCatching {
                 dpm.setAlwaysOnVpnPackage(admin, restorePackage, restoreLockdown)
-            }
+                dpm.getAlwaysOnVpnPackage(admin) == restorePackage &&
+                    (restorePackage == null ||
+                        currentLockdown(dpm, admin) == restoreLockdown)
+            }.getOrDefault(false)
+            // Keep the snapshot when the exact restore did not take:
+            // clearing it would strand Manul as always-on with no
+            // record of what to put back. The next stop retries.
+            if (!restored) return
         }
         preferences.edit()
             .remove(PREF_OWNED)
@@ -1034,6 +1148,8 @@ class ManulVpnService : VpnService() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val permits = Semaphore(MAX_PENDING_QUERIES)
         val sockets = ConcurrentHashMap.newKeySet<DatagramSocket>()
+        // DNS-over-TCP retry sockets, closed with the session/network.
+        val tcpSockets = ConcurrentHashMap.newKeySet<java.net.Socket>()
         val writeLock = Any()
         val output = FileOutputStream(descriptor.fileDescriptor)
         val netFreeCheckRunning = AtomicBoolean(false)
@@ -1097,7 +1213,54 @@ class ManulVpnService : VpnService() {
     // (e.g. an app connecting to a CDN address it resolved through us).
     private val ipDomainCache = LruTtlCache<String, String>(MAX_CACHED_IP_DOMAINS)
 
+    /**
+     * Teardown restore, serialized against prepare by
+     * [lifecycleMutex] and applied only if this stop is still the
+     * newest intent. NonCancellable: the blocking restore must finish
+     * once started, or Private DNS / the VPN-settings lock would be
+     * left half-restored. Re-checks tunnelWanted inside the lock, so
+     * an off-then-on flip never restores over the new start.
+     */
+    private suspend fun restoreAfterStop(
+        generation: Long,
+        preferences: android.content.SharedPreferences,
+    ) {
+        withContext(NonCancellable) {
+            // One retry: restoring a hostname Private DNS runs a live
+            // connectivity check that can fail transiently right at
+            // toggle time. The snapshot is kept on failure either
+            // way, and the mutex is released between attempts so a
+            // new start is never blocked behind the wait.
+            repeat(2) { attempt ->
+                var restoreError: String? = null
+                var applies = false
+                lifecycleMutex.withLock {
+                    applies = generation == lifecycleGeneration.get() &&
+                        !ManulVpnLockSupport.tunnelWanted(preferences)
+                    if (applies) withContext(Dispatchers.IO) {
+                        restoreError = PrivateDnsManager.restoreAfterVpn(
+                            this@ManulVpnService,
+                            manulAdminComponent(this@ManulVpnService),
+                            preferences,
+                        )
+                        // Release the automatic VPN-settings lock
+                        // before the always-on assignment it took, so
+                        // the previous state is restored exactly.
+                        syncVpnConfigLock(filteringEnabled = false)
+                        ManulVpnLockSupport.releaseIfOwned(
+                            this@ManulVpnService, preferences,
+                        )
+                    }
+                }
+                if (restoreError == null) return@withContext
+                (application as ManulApplication).recordLog("WARN", restoreError!!)
+                if (attempt == 0) delay(3_000)
+            }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val generation = lifecycleGeneration.incrementAndGet()
         // Hotspot filtering proxy follows its own toggle; syncing here
         // also covers a remote-mirror change, which restarts the VPN.
         HotspotFilterProxyService.sync(this)
@@ -1111,23 +1274,7 @@ class ManulVpnService : VpnService() {
             val stopPreferences = (application as ManulApplication).securePreferences
             if (!ManulVpnLockSupport.tunnelWanted(stopPreferences)) {
                 serviceScope.launch {
-                    withContext(Dispatchers.IO) {
-                        PrivateDnsManager.restoreAfterVpn(
-                            this@ManulVpnService,
-                            manulAdminComponent(this@ManulVpnService),
-                            stopPreferences,
-                        )?.let { error ->
-                            (application as ManulApplication)
-                                .recordLog("WARN", error)
-                        }
-                        // Release the automatic VPN-settings lock
-                        // before the always-on assignment it took, so
-                        // the previous state is restored exactly.
-                        syncVpnConfigLock(filteringEnabled = false)
-                        ManulVpnLockSupport.releaseIfOwned(
-                            this@ManulVpnService, stopPreferences,
-                        )
-                    }
+                    restoreAfterStop(generation, stopPreferences)
                     stopSelf(startId)
                 }
             } else {
@@ -1156,17 +1303,7 @@ class ManulVpnService : VpnService() {
             stopFiltering()
             publishStatus(ManulVpnRunState.OFF)
             serviceScope.launch {
-                withContext(Dispatchers.IO) {
-                    PrivateDnsManager.restoreAfterVpn(
-                        this@ManulVpnService,
-                        manulAdminComponent(this@ManulVpnService),
-                        preferences,
-                    )?.let { error ->
-                        (application as ManulApplication).recordLog("WARN", error)
-                    }
-                    syncVpnConfigLock(filteringEnabled = false)
-                    ManulVpnLockSupport.releaseIfOwned(this@ManulVpnService, preferences)
-                }
+                restoreAfterStop(generation, preferences)
                 stopSelf(startId)
             }
             return START_NOT_STICKY
@@ -1192,34 +1329,70 @@ class ManulVpnService : VpnService() {
                         // internet at all), so turn it off
                         // automatically; and DISALLOW_CONFIG_VPN must
                         // not block Manul's own VPN (always-on path).
-                        val prepareError = withContext(Dispatchers.IO) {
-                            val admin = manulAdminComponent(this@ManulVpnService)
-                            PrivateDnsManager.disableForVpn(
-                                this@ManulVpnService, admin, preferences,
-                            )?.let { error ->
-                                (application as ManulApplication)
-                                    .recordLog("WARN", error)
+                        // Serialized against teardown restore and
+                        // non-cancellable once started: cancelling
+                        // this job (quick off) cannot stop the
+                        // blocking setters halfway, and the queued
+                        // restore now waits for the snapshot to exist
+                        // and then undoes it exactly. A superseded
+                        // start applies nothing at all.
+                        val prepareError = withContext(NonCancellable) {
+                            lifecycleMutex.withLock {
+                                // Generation only: a system Always-on
+                                // restart legitimately runs with every
+                                // saved switch off.
+                                if (generation != lifecycleGeneration.get()) {
+                                    return@withLock SUPERSEDED
+                                }
+                                withContext(Dispatchers.IO) {
+                                    val admin = manulAdminComponent(this@ManulVpnService)
+                                    PrivateDnsManager.disableForVpn(
+                                        this@ManulVpnService, admin, preferences,
+                                    )?.let { error ->
+                                        (application as ManulApplication)
+                                            .recordLog("WARN", error)
+                                    }
+                                    // Lock VPN settings automatically
+                                    // while filtering runs. Reconcile
+                                    // first makes Manul the always-on
+                                    // VPN, the one path
+                                    // DISALLOW_CONFIG_VPN exempts, so
+                                    // this cannot block Manul itself;
+                                    // a failure is logged and the
+                                    // tunnel still starts.
+                                    syncVpnConfigLock(filteringEnabled = true)
+                                    if (ManulVpnLockSupport.ensureCanStart(
+                                            this@ManulVpnService, preferences,
+                                        )
+                                    ) {
+                                        null
+                                    } else {
+                                        "נעילת הגדרות VPN חוסמת הפעלת VPN ומנעול לא הצליחה להפוך ל-Always-on; הסינון לא הופעל."
+                                    }
+                                }
                             }
-                            // Lock VPN settings automatically while
-                            // filtering runs. Reconcile first makes
-                            // Manul the always-on VPN, the one path
-                            // DISALLOW_CONFIG_VPN exempts, so this
-                            // cannot block Manul itself; a failure is
-                            // logged and the tunnel still starts.
-                            syncVpnConfigLock(filteringEnabled = true)
-                            if (ManulVpnLockSupport.ensureCanStart(
-                                    this@ManulVpnService, preferences,
-                                )
-                            ) {
-                                null
-                            } else {
-                                "נעילת הגדרות VPN חוסמת הפעלת VPN ומנעול לא הצליחה להפוך ל-Always-on; הסינון לא הופעל."
-                            }
+                        }
+                        if (prepareError == SUPERSEDED) {
+                            // A newer intent owns the final state;
+                            // its teardown/start is queued on the
+                            // same mutex and restores/applies exactly.
+                            return@launch
                         }
                         if (prepareError != null) {
                             error(prepareError)
                         }
+                        if (generation != lifecycleGeneration.get()) {
+                            return@launch
+                        }
                         startFiltering(startId)
+                        // Strict turned off under Always-on: lockdown
+                        // is lowered only now that the replacement
+                        // tunnel is up (no unfiltered window).
+                        withContext(Dispatchers.IO) {
+                            ManulVpnLockSupport.lowerLockdownAfterEstablish(
+                                this@ManulVpnService, preferences,
+                            )
+                        }
                     } catch (cancelled: CancellationException) {
                         // A newer start/reconfigure request owns the service now. Never let an
                         // obsolete job tear down the replacement tunnel.
@@ -1672,13 +1845,14 @@ class ManulVpnService : VpnService() {
                 protectDatagram = { socket -> protect(socket) },
                 underlyingNetwork = { upstream.network },
                 ownerPackages = { protocol, src, srcPort, dst, dstPort ->
-                    // Owner lookup is IPC per flow/query; with no
-                    // per-app rules it cannot change any decision.
-                    if (policySnapshot?.hasPerAppRules == false) {
-                        emptyList()
-                    } else {
-                        connectionPackages(protocol, src, srcPort, dst, dstPort)
-                    }
+                    // Always attribute in full-traffic (Strict) mode:
+                    // the domain is not known when a flow starts, and
+                    // Manul's exact infrastructure hosts are exempt
+                    // only for Manul itself. Skipping attribution when
+                    // no per-app rule existed made that exemption
+                    // unreachable and Strict blocked Manul's own
+                    // update chain (#193).
+                    connectionPackages(protocol, src, srcPort, dst, dstPort)
                 },
                 decide = { packages, domain -> decideTraffic(preferences, packages, domain) },
                 appMode = { packages -> trafficAppMode(preferences, packages) },
@@ -1819,10 +1993,13 @@ class ManulVpnService : VpnService() {
         preferences: android.content.SharedPreferences,
     ) {
         val policy = policySnapshot
-        // Per-app attribution is two IPC calls per query. Skip it entirely
-        // when no per-app rule is configured (the common case); the log
-        // then simply does not name an app.
-        val packageNames = if (policy == null || policy.hasPerAppRules) {
+        // Per-app attribution is two IPC calls per query. Skip it when
+        // no per-app rule is configured (the common case) -- except for
+        // Manul's exact infrastructure hosts, whose exemption applies
+        // only to Manul itself and is unreachable unattributed (#193).
+        val packageNames = if (policy == null ||
+            DnsFilterPolicy.needsOwnerAttribution(policy.hasPerAppRules, question.domain)
+        ) {
             connectionPackages(
                 InetAddress.getByAddress(query.source), query.sourcePort,
                 InetAddress.getByAddress(query.destination), query.destinationPort,
@@ -2152,6 +2329,7 @@ class ManulVpnService : VpnService() {
                 cachedNetFreeDetected = null
                 responseCache.clear()
                 synchronized(current.sockets) { current.sockets.forEach { it.close() } }
+                synchronized(current.tcpSockets) { current.tcpSockets.forEach { runCatching { it.close() } } }
                 updateHotspotRestriction(false)
                 if (previous.network != upstream.network &&
                     !setUnderlyingNetworks(underlyingNetworks.takeIf { it.isNotEmpty() })
@@ -2304,7 +2482,10 @@ class ManulVpnService : VpnService() {
             ?: preferences.getBoolean(DnsFilterPolicy.PREF_STRICT_NETFREE, false)
         val mode = policySnapshot?.transportMode
             ?: DnsFilterPolicy.transportMode(preferences)
-        val permanent = DnsFilterPolicy.isPermanentAllowed(question.domain)
+        // Already policy-approved by the caller; exact infrastructure
+        // hosts additionally get the DoH fallback / longer budget.
+        val permanent = DnsFilterPolicy.isPermanentAllowed(question.domain) ||
+            PermanentHttps.isPermanentHost(question.domain)
         val dohForAllowed = mode == DnsFilterPolicy.DnsTransportMode.DOH_443 &&
             (permanent || (!strict && netFreeDetected == false))
         if (dohForAllowed) {
@@ -2423,7 +2604,10 @@ class ManulVpnService : VpnService() {
         // merely slow upstream resolver into SERVFAIL for an uncached
         // api.github.com while cached browsing kept working, which
         // then surfaced as "no internet / DNS blocked in the router".
-        val permanent = DnsFilterPolicy.isPermanentAllowed(question.domain)
+        // Already policy-approved by the caller; exact infrastructure
+        // hosts additionally get the DoH fallback / longer budget.
+        val permanent = DnsFilterPolicy.isPermanentAllowed(question.domain) ||
+            PermanentHttps.isPermanentHost(question.domain)
         val totalTimeoutMillis =
             if (permanent) PERMANENT_DNS_TIMEOUT_MILLIS else DNS_TIMEOUT_MILLIS
         val perResolverCapMillis =
@@ -2465,6 +2649,28 @@ class ManulVpnService : VpnService() {
                             VpnPacketCodec.readU16(bytes, returnedQuestion.questionEnd - 2) !=
                             VpnPacketCodec.readU16(query, question.questionEnd - 2)
                         ) throw java.io.IOException("Invalid upstream DNS response.")
+                        if (VpnPacketCodec.isTruncatedDnsResponse(bytes)) {
+                            // Large answer truncated over UDP. The
+                            // client would retry over TCP to the
+                            // tunnel DNS address, which split-tunnel
+                            // mode does not serve, so retry upstream
+                            // over DNS-over-TCP ourselves and return
+                            // the full answer.
+                            val tcpTimeout = maxOf(
+                                (deadline - System.nanoTime()) / 1_000_000L,
+                                if (permanent) {
+                                    PERMANENT_DNS_TCP_TIMEOUT_MILLIS
+                                } else {
+                                    DNS_TCP_TIMEOUT_MILLIS
+                                },
+                            )
+                            val tcpBytes = forwardDnsTcp(
+                                current, resolver, selected.network,
+                                query, question, tcpTimeout,
+                            )
+                            lastGoodResolver = resolver.hostAddress
+                            return tcpBytes
+                        }
                         lastGoodResolver = resolver.hostAddress
                         return bytes
                     } finally {
@@ -2478,6 +2684,64 @@ class ManulVpnService : VpnService() {
             }
         }
         return null
+    }
+
+    /**
+     * DNS-over-TCP retry to the same resolver after a truncated UDP
+     * answer: two-byte length-prefixed query and response, validated
+     * exactly like the UDP answer. Throws IOException on any failure
+     * so the caller fails over to the next resolver.
+     */
+    private fun forwardDnsTcp(
+        current: TunnelSession,
+        resolver: InetAddress,
+        network: Network?,
+        query: ByteArray,
+        question: DnsQuestion,
+        timeoutMillis: Long,
+    ): ByteArray {
+        val timeout = timeoutMillis.coerceIn(1L, 30_000L).toInt()
+        val socket = java.net.Socket()
+        synchronized(current.tcpSockets) {
+            if (!current.active.get()) {
+                runCatching { socket.close() }
+                throw java.io.IOException("DNS tunnel is no longer active.")
+            }
+            current.tcpSockets.add(socket)
+        }
+        try {
+            if (!protect(socket)) {
+                throw java.io.IOException("Could not protect the upstream DNS TCP socket.")
+            }
+            network?.bindSocket(socket)
+            socket.connect(InetSocketAddress(resolver, DNS_PORT), timeout)
+            socket.soTimeout = timeout
+            socket.getOutputStream().apply {
+                write(VpnPacketCodec.dnsTcpFrame(query))
+                flush()
+            }
+            val input = java.io.DataInputStream(socket.getInputStream())
+            val length = input.readUnsignedShort()
+            if (length !in 12..65535) {
+                throw java.io.IOException("Invalid DNS-over-TCP response length.")
+            }
+            val bytes = ByteArray(length)
+            input.readFully(bytes)
+            val returnedQuestion =
+                DnsFilterPolicy.parseQuestion(bytes, bytes.size, allowResponse = true)
+            if (VpnPacketCodec.readU16(bytes, 0) != VpnPacketCodec.readU16(query, 0) ||
+                VpnPacketCodec.readU16(bytes, 2) and 0x8000 == 0 ||
+                VpnPacketCodec.isTruncatedDnsResponse(bytes) ||
+                returnedQuestion == null || returnedQuestion.domain != question.domain ||
+                returnedQuestion.qtype != question.qtype ||
+                VpnPacketCodec.readU16(bytes, returnedQuestion.questionEnd - 2) !=
+                VpnPacketCodec.readU16(query, question.questionEnd - 2)
+            ) throw java.io.IOException("Invalid upstream DNS-over-TCP response.")
+            return bytes
+        } finally {
+            synchronized(current.tcpSockets) { current.tcpSockets.remove(socket) }
+            runCatching { socket.close() }
+        }
     }
 
     private fun reportUpstreamProblem(message: String) {
@@ -2706,6 +2970,7 @@ class ManulVpnService : VpnService() {
             current.trafficEngine = null
             current.scope.cancel()
             synchronized(current.sockets) { current.sockets.forEach { it.close() } }
+            synchronized(current.tcpSockets) { current.tcpSockets.forEach { runCatching { it.close() } } }
             synchronized(current.writeLock) {
                 try {
                     current.descriptor.close()
@@ -2767,6 +3032,21 @@ class ManulVpnService : VpnService() {
         private var activeService: java.lang.ref.WeakReference<ManulVpnService>? = null
 
         /**
+         * Serializes the blocking prepare (Private DNS off + VPN
+         * settings lock + always-on assignment) against the blocking
+         * teardown restore, across service instances. Without it, a
+         * quick off-after-on let the restore run before the prepare
+         * had even taken its snapshot: restore found nothing, then
+         * prepare finished and left Private DNS off and VPN settings
+         * locked with filtering off. The generation makes only the
+         * newest intent apply its side effects; superseded prepare /
+         * teardown work that was queued behind the mutex is skipped.
+         */
+        private val lifecycleMutex = Mutex()
+        private val lifecycleGeneration = AtomicLong(0)
+        private const val SUPERSEDED = "\u0000superseded"
+
+        /**
          * Keeps Manul's own permanent-infrastructure / DoH sockets out
          * of Manul's own VPN tunnel. Without a running tunnel there is
          * nothing to bypass, so the socket is already direct.
@@ -2818,6 +3098,9 @@ class ManulVpnService : VpnService() {
         private const val DOH_TIMEOUT_MILLIS = 5_000L
         private const val PER_RESOLVER_TIMEOUT_MILLIS = 700L
         private const val PERMANENT_PER_RESOLVER_TIMEOUT_MILLIS = 1_500L
+        // DNS-over-TCP retry budget after a truncated UDP answer.
+        private const val DNS_TCP_TIMEOUT_MILLIS = 2_500L
+        private const val PERMANENT_DNS_TCP_TIMEOUT_MILLIS = 4_000L
         // Event-driven refresh debounce + warning throttle. There is no
         // periodic polling interval anymore, and no wake lock is held.
         private const val REFRESH_DEBOUNCE_MILLIS = 300L
