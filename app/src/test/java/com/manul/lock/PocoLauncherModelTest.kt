@@ -48,8 +48,11 @@ class PocoLauncherModelTest {
         } catch (e: Throwable) { throw EncodeStageFailed(e) }
         val decoded = PocoLauncherModel.decode(encoded)
             ?: throw DecodeStageFailed(encoded)
-        assertEquals(widget, decoded.item("widget:42"))
-        assertEquals(2, decoded.pageCount)
+        try {
+            assertEquals(widget, decoded.item("widget:42"))
+            assertEquals(2, decoded.pageCount)
+        } catch (e: AssertionError) { throw e }
+        catch (e: Throwable) { throw AssertStageFailed(e) }
     }
 
     @Test fun overlapAndOutOfBoundsAreRejected() {
@@ -636,3 +639,5 @@ class PocoLauncherModelTest {
 class AddStageFailed(cause: Throwable) : RuntimeException("add")
 class EncodeStageFailed(cause: Throwable) : RuntimeException("encode")
 class DecodeStageFailed(encoded: String) : RuntimeException("decode")
+
+class AssertStageFailed(cause: Throwable) : RuntimeException("assert")
