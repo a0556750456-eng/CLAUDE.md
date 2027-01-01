@@ -40,19 +40,20 @@ class PocoLauncherModelTest {
             column = 0, spanX = 4, spanY = 2, widgetId = 42,
             widgetProvider = "com.example/.Widget", packageName = "com.example",
         )
-        val state = try {
-            PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)!!
-        } catch (e: Throwable) { throw AddStageFailed(e) }
-        val encoded = try {
-            PocoLauncherModel.encode(state)
-        } catch (e: Throwable) { throw EncodeStageFailed(e) }
-        val decoded = PocoLauncherModel.decode(encoded)
-            ?: throw DecodeStageFailed(encoded)
-        try {
-            assertEquals(widget, decoded.item("widget:42"))
-            assertEquals(2, decoded.pageCount)
-        } catch (e: AssertionError) { throw e }
-        catch (e: Throwable) { throw AssertStageFailed(e) }
+        val state = PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)!!
+        val decoded = PocoLauncherModel.decode(PocoLauncherModel.encode(state))!!
+        val item = decoded.item("widget:42")!!
+        assertEquals(widget.id, item.id)
+        assertEquals(widget.kind, item.kind)
+        assertEquals(widget.page, item.page)
+        assertEquals(widget.row, item.row)
+        assertEquals(widget.column, item.column)
+        assertEquals(widget.spanX, item.spanX)
+        assertEquals(widget.spanY, item.spanY)
+        assertEquals(widget.widgetId, item.widgetId)
+        assertEquals(widget.widgetProvider, item.widgetProvider)
+        assertEquals(widget.packageName, item.packageName)
+        assertEquals(2, decoded.pageCount)
     }
 
     @Test fun overlapAndOutOfBoundsAreRejected() {
@@ -635,9 +636,3 @@ class PocoLauncherModelTest {
         assertNull(PocoLauncherModel.decode("x".repeat(PocoLauncherModel.MAX_LAYOUT_CHARS + 1)))
     }
 }
-
-class AddStageFailed(cause: Throwable) : RuntimeException("add")
-class EncodeStageFailed(cause: Throwable) : RuntimeException("encode")
-class DecodeStageFailed(encoded: String) : RuntimeException("decode")
-
-class AssertStageFailed(cause: Throwable) : RuntimeException("assert")
