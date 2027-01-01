@@ -31,6 +31,16 @@ internal object BuildConfig {
     const val VERSION_NAME = "home"
 }
 
+
+/** Standalone stand-in: the Home app runs no VPN of its own. Manul's
+ * tunnel is DNS-only, so the shared PermanentHttps manual path still
+ * reaches the network directly from here. */
+internal object ManulVpnService {
+    fun isTunnelActive(): Boolean = false
+    fun protectInfrastructureSocket(socket: java.net.Socket): Boolean = false
+    fun infrastructureNetwork(): android.net.Network? = null
+}
+
 internal data class LauncherApp(
     val label: String,
     val packageName: String,
