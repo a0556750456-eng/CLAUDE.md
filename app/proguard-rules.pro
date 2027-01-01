@@ -16,3 +16,14 @@
 -keep class androidx.work.impl.** { *; }
 -keep class androidx.startup.** { *; }
 -keep class * extends androidx.work.ListenableWorker { *; }
+# Room loads ManulDatabase_Impl by reflection from the database
+# class name, so the database, its generated impl, DAOs and
+# entities must keep their exact names.
+-keep class com.manul.lock.ManulDatabase { *; }
+-keep class com.manul.lock.ManulDatabase_Impl { *; }
+-keep class com.manul.lock.*Dao { *; }
+-keep class com.manul.lock.*Dao_Impl { *; }
+-keep class com.manul.lock.*Entity { *; }
+-keep class com.manul.lock.SetupCheck { *; }
+-keep class com.manul.lock.LogEntity { *; }
+-keep class com.manul.lock.IgnoredUpdate { *; }
