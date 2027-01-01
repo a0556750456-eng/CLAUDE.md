@@ -1157,7 +1157,7 @@ internal object PocoLauncherModel {
                 defaultPage = root.optInt("defaultPage", 0)
                     .coerceIn(0, maxOf(0, withMembers.pageCount - 1)),
             )
-        }.getOrNull()
+        }.onFailure { it.printStackTrace() }.getOrNull()
     }
 }
 
