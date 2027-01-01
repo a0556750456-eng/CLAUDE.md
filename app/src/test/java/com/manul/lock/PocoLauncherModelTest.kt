@@ -42,12 +42,12 @@ class PocoLauncherModelTest {
         )
         val state = try {
             PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)!!
-        } catch (e: Throwable) { throw AssertionError("add: " + e.stackTraceToString()) }
+        } catch (e: Throwable) { throw AddStageFailed(e) }
         val encoded = try {
             PocoLauncherModel.encode(state)
-        } catch (e: Throwable) { throw AssertionError("encode: " + e.stackTraceToString()) }
+        } catch (e: Throwable) { throw EncodeStageFailed(e) }
         val decoded = PocoLauncherModel.decode(encoded)
-            ?: throw AssertionError("decode null for: $encoded")
+            ?: throw DecodeStageFailed(encoded)
         assertEquals(widget, decoded.item("widget:42"))
         assertEquals(2, decoded.pageCount)
     }
@@ -632,3 +632,7 @@ class PocoLauncherModelTest {
         assertNull(PocoLauncherModel.decode("x".repeat(PocoLauncherModel.MAX_LAYOUT_CHARS + 1)))
     }
 }
+
+class AddStageFailed(cause: Throwable) : RuntimeException(cause)
+class EncodeStageFailed(cause: Throwable) : RuntimeException(cause)
+class DecodeStageFailed(encoded: String) : RuntimeException(encoded)
