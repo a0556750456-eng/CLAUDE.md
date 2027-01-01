@@ -195,9 +195,13 @@ internal object AppStateMemory {
 
         val admin = manulAdminComponent(context)
         state.hidden?.let { hidden ->
-            check(dpm.setApplicationHidden(admin, packageName, hidden)) {
-                "Android rejected restoring hidden state for $packageName."
-            }
+            // Central path only: ledger first, Settings-list layer on
+            // hide, exact restore on unhide. A direct
+            // setApplicationHidden here skipped both.
+            setManulApplicationHidden(
+                context, packageName, hidden,
+                source = HiddenAppSources.MANUAL,
+            )
         }
         state.disabled?.let { disabled ->
             // Disable is a Manul suspension source (PackageManager

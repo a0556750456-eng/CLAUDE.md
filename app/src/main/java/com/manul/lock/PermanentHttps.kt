@@ -15,6 +15,7 @@ import java.net.InetSocketAddress
 import java.net.NoRouteToHostException
 import java.net.ProtocolException
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
@@ -24,6 +25,7 @@ import java.util.Locale
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
@@ -42,19 +44,37 @@ import javax.net.ssl.SSLSocketFactory
  * proxies arbitrary traffic and never opens the rest of the internet.
  */
 internal object PermanentHttps {
-    private val permanentSuffixes = listOf(
-        "supabase.co",
-        "supabase.com",
+    /**
+     * Exact infrastructure hosts only -- never a whole suffix.
+     * "github.com" as a suffix also exempted gist/pages/user-content
+     * subdomains, and "supabase.co" exempted every other customer's
+     * project; both bypassed a fully blocked app and Strict for any
+     * app on the device. The update/management chain needs exactly:
+     * the GitHub API, the release-download entry point and its two
+     * redirect hosts, raw blocklists, and Manul's own configured
+     * Supabase project host (below).
+     */
+    val infrastructureHosts = setOf(
+        "api.github.com",
         "github.com",
-        "githubusercontent.com",
-        "githubassets.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "raw.githubusercontent.com",
+        // Blocklist mirror fallback, Manul's own downloads only.
+        "cdn.jsdelivr.net",
     )
+
+    /** Manul's configured Supabase project host, or null if unset. */
+    fun configuredSupabaseHost(): String? = runCatching {
+        URL(BuildConfig.SUPABASE_URL.trim()).host
+            ?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT)
+            ?.takeIf { it.endsWith(".supabase.co") && it.count { c -> c == '.' } == 2 }
+    }.getOrNull()
 
     fun isPermanentHost(host: String?): Boolean {
         val normalized = host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
-        return permanentSuffixes.any { suffix ->
-            normalized == suffix || normalized.endsWith(".$suffix")
-        }
+        return normalized in infrastructureHosts ||
+            (normalized.isNotEmpty() && normalized == configuredSupabaseHost())
     }
 
     fun open(url: URL): HttpURLConnection =
@@ -65,6 +85,85 @@ internal object PermanentHttps {
         }
 
     fun open(url: String): HttpURLConnection = open(URL(url))
+}
+
+/**
+ * One DoH endpoint must never consume the whole deadline: a silently
+ * dropped first endpoint (filtered network, dead anycast route) used
+ * to eat the entire budget as its connect timeout, so the remaining
+ * endpoints were never tried and the check reported "DNS blocked in
+ * the router" even on a working network.
+ */
+internal fun dohEndpointTimeoutMillis(remainingMillis: Int, endpointsLeft: Int): Int {
+    if (remainingMillis <= 0 || endpointsLeft <= 0) return 0
+    return (remainingMillis / endpointsLeft).coerceAtLeast(250)
+}
+
+/**
+ * Connect candidates for a permanent host: IPv4 first. A broken or
+ * unreachable IPv6 route must not burn a full connect timeout per
+ * AAAA record before the working IPv4 address is tried.
+ */
+internal fun orderAddressesForConnect(addresses: List<InetAddress>): List<InetAddress> =
+    addresses.distinct().sortedBy { if (it is java.net.Inet6Address) 1 else 0 }
+
+/** Per-address connect cap inside the manual client (see above). */
+internal fun manualConnectTimeoutMillis(requestedMillis: Int, candidateCount: Int): Int =
+    if (candidateCount > 1) {
+        requestedMillis.coerceAtMost(6_000).coerceAtLeast(1_000)
+    } else {
+        requestedMillis.coerceAtLeast(1_000)
+    }
+
+/**
+ * Honest, evidence-based description of one network failure. The old
+ * message claimed "no internet or DNS blocked in the router" for
+ * every failure, including Manul's own tunnel/DNS path failing while
+ * the network worked fine — a diagnosis nothing had proven.
+ */
+internal fun describeNetworkFailure(error: Throwable): String {
+    var current: Throwable? = error
+    var deepest: Throwable = error
+    while (current != null) {
+        deepest = current
+        val kind = when (current) {
+            is UnknownHostException -> "שם המארח לא נפתר לכתובת"
+            is SocketTimeoutException -> "פג זמן ההמתנה לחיבור/לתשובה"
+            is ConnectException -> "החיבור לשרת נדחה או לא הושלם"
+            is NoRouteToHostException -> "אין נתיב רשת לשרת"
+            is SSLException -> "אימות ה־TLS/התעודה נכשל"
+            is SocketException -> "החיבור נקטע"
+            else -> null
+        }
+        if (kind != null) {
+            val detail = current.message?.takeIf { it.isNotBlank() }
+            return if (detail != null) {
+                "$kind (${current.javaClass.simpleName}: $detail)"
+            } else {
+                "$kind (${current.javaClass.simpleName})"
+            }
+        }
+        current = current.cause
+    }
+    val detail = deepest.message?.takeIf { it.isNotBlank() }
+    return if (detail != null) {
+        "${deepest.javaClass.simpleName}: $detail"
+    } else {
+        deepest.javaClass.simpleName
+    }
+}
+
+/** Final failure text: what was tried and what actually failed. */
+internal fun permanentHttpsFailureMessage(
+    host: String,
+    attempts: List<Pair<String, Throwable>>,
+): String {
+    val detail = attempts.joinToString("; ") { (label, error) ->
+        "$label: ${describeNetworkFailure(error)}"
+    }
+    return "אי אפשר להגיע ל־$host. $detail. " +
+        "לא הוכח שאין אינטרנט או שה־DNS חסום בראוטר; נסה שוב, " +
+        "ואם זה חוזר שלח את ההודעה הזאת בדיוק."
 }
 
 internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
@@ -235,21 +334,70 @@ internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
             executeManual(body)
             return
         }
-        try {
-            executeDelegate(body)
-        } catch (error: IOException) {
-            if (!isRetryableNetworkFailure(error)) throw error
-            runCatching { delegate?.disconnect() }
-            delegate = null
+        // While Manul's own tunnel is up, the delegate connection is
+        // the suspect path: its DNS goes through Manul's tunnel
+        // resolver and its socket cannot be protect()ed or bound to
+        // the physical network, so Manul could block its own update
+        // check while every other app browsed fine — and then blame
+        // the router. The manual client protect()s its socket, binds
+        // the underlay and falls back to DoH, so it goes first then;
+        // the delegate remains the fallback. Without a tunnel the
+        // normal Android resolver/connection goes first, then manual,
+        // then one delegate retry (a transient SERVFAIL/reset must
+        // not fail the whole check on a working network).
+        val attempts = mutableListOf<Pair<String, Throwable>>()
+        // Tunnel up: manual, delegate, then manual once more. The
+        // first manual attempt can fail transiently while the tunnel
+        // is being re-established (protect() returns false for a
+        // session Android already tore down, #193); by the retry the
+        // replacement tunnel is up and protect() works again, while
+        // the delegate in between covers a merely slow resolver.
+        val order = if (ManulVpnService.isTunnelActive()) {
+            listOf("manual", "delegate", "manual")
+        } else {
+            listOf("delegate", "manual", "delegate")
+        }
+        for ((index, kind) in order.withIndex()) {
             try {
-                executeManual(body)
-            } catch (fallbackError: Exception) {
-                throw IOException(
-                    "אין חיבור לאינטרנט או שה־DNS חסום בראוטר, ולכן אי אפשר להגיע ל־${url.host}. " +
-                        "גם DNS דרך HTTPS בפורט 443 לא הצליח. בדוק Wi-Fi או נתונים סלולריים ונסה שוב.",
-                    fallbackError,
-                ).apply { addSuppressed(error) }
+                if (kind == "manual") {
+                    executeManual(body)
+                } else {
+                    executeDelegate(body)
+                }
+                return
+            } catch (error: Exception) {
+                if (error is IOException && !isRetryableNetworkFailure(error)) {
+                    throw error
+                }
+                if (error !is IOException && error !is RuntimeException) throw error
+                attempts += (if (kind == "manual" && index > 0 &&
+                    order.first() == "manual"
+                ) {
+                    "ניסיון ישיר מוגן חוזר (כולל DNS דרך HTTPS)"
+                } else if (kind == "manual") {
+                    "ניסיון ישיר מוגן (כולל DNS דרך HTTPS)"
+                } else if (index == 0) {
+                    "חיבור רגיל"
+                } else {
+                    "חיבור רגיל חוזר"
+                }) to error
+                runCatching { delegate?.disconnect() }
+                delegate = null
+                runCatching { manual?.close() }
+                manual = null
+                statusCode = -1
+                // Brief pause before a retry so a transient resolver
+                // failure is not retried into the same instant.
+                if (index < order.lastIndex) {
+                    runCatching { Thread.sleep(400L) }
+                }
             }
+        }
+        throw IOException(
+            permanentHttpsFailureMessage(url.host, attempts),
+            attempts.lastOrNull()?.second,
+        ).apply {
+            attempts.dropLast(1).forEach { addSuppressed(it.second) }
         }
     }
 
@@ -291,7 +439,11 @@ internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
             sslSocketFactory = customSocketFactory,
             hostnameVerifier = customHostnameVerifier,
             protectSocket = { socket -> ManulVpnService.protectInfrastructureSocket(socket) },
-            bindNetwork = null,
+            // Bind the physical underlay as well as protect()ing:
+            // protect alone left the socket on the VPN default
+            // network on some devices, so Manul's own tunnel could
+            // still swallow its update check.
+            bindNetwork = ManulVpnService.infrastructureNetwork(),
             allowedHost = { host -> PermanentHttps.isPermanentHost(host) },
         )
         manual = response
@@ -311,7 +463,9 @@ internal class PermanentHttpsURLConnection(url: URL) : HttpsURLConnection(url) {
             if (current is UnknownHostException ||
                 current is ConnectException ||
                 current is NoRouteToHostException ||
-                current is SocketTimeoutException
+                current is SocketTimeoutException ||
+                current is SocketException ||
+                current is SSLException
             ) {
                 return true
             }
@@ -354,80 +508,113 @@ internal object ManualHttpsClient {
         require(url.protocol == "https") { "Only HTTPS is supported" }
         require(allowedHost(url.host)) { "Host is not allowed: ${url.host}" }
         // Normal resolver first (this client is also the PATCH path, not
-        // only the DNS-blocked fallback); DoH on 443 is the fallback when
-        // the router blocks DNS on 53/853.
+        // only the DNS-blocked fallback); DoH on 443 is the fallback
+        // when the system resolver cannot answer. The resolver error
+        // is kept for diagnosis instead of being swallowed and later
+        // reported as a proven router block.
+        var systemError: Exception? = null
         val systemAddresses = if (isIpLiteral(url.host)) {
             listOf(InetAddress.getByName(url.host))
         } else {
-            runCatching { InetAddress.getAllByName(url.host).toList() }.getOrDefault(emptyList())
+            try {
+                InetAddress.getAllByName(url.host).toList()
+            } catch (error: Exception) {
+                systemError = error
+                emptyList()
+            }
         }
+        var dohError: Exception? = null
         fun dohAddresses(): List<InetAddress> = if (isIpLiteral(url.host)) {
             emptyList()
         } else {
-            runCatching {
+            try {
                 DohClient.resolveAddresses(
                     host = url.host,
                     timeoutMillis = connectTimeoutMillis.coerceAtLeast(1_000),
                     protectSocket = protectSocket,
                     bindNetwork = bindNetwork,
                 )
-            }.getOrDefault(emptyList())
+            } catch (error: Exception) {
+                dohError = error
+                emptyList()
+            }
         }
         var lastError: Exception? = null
-        // DoH is only queried after every system-resolved address failed.
-        val candidates = sequence {
-            yieldAll(systemAddresses)
-            yieldAll(dohAddresses())
-        }.distinct()
-        for (address in candidates) {
-            try {
-                val response = executeAtAddress(
-                    url = url,
-                    address = address,
-                    method = method,
-                    headers = headers,
-                    body = body,
-                    connectTimeoutMillis = connectTimeoutMillis,
-                    readTimeoutMillis = readTimeoutMillis,
-                    sslSocketFactory = sslSocketFactory,
-                    hostnameVerifier = hostnameVerifier,
-                    protectSocket = protectSocket,
-                    bindNetwork = bindNetwork,
-                )
-                val location = response.headers.entries
-                    .firstOrNull { it.key?.equals("Location", ignoreCase = true) == true }
-                    ?.value?.lastOrNull()
-                if (followRedirects && response.statusCode in 300..399 && location != null &&
-                    (method.equals("GET", true) || method.equals("HEAD", true))
-                ) {
-                    if (redirectCount >= 5) {
-                        response.close()
-                        throw IOException("יותר מדי הפניות מהשרת.")
-                    }
-                    val next = URL(url, location)
-                    response.close()
-                    return execute(
-                        url = next,
+        // DoH is only queried after every system-resolved address
+        // failed. IPv4 candidates go first and each connect is
+        // capped, so one dead address cannot eat the whole check.
+        fun tryAddresses(addresses: List<InetAddress>): ManualHttpsResponse? {
+            val ordered = orderAddressesForConnect(addresses)
+            val perAddressConnectTimeout =
+                manualConnectTimeoutMillis(connectTimeoutMillis, ordered.size)
+            for (address in ordered) {
+                try {
+                    val response = executeAtAddress(
+                        url = url,
+                        address = address,
                         method = method,
                         headers = headers,
-                        body = null,
-                        connectTimeoutMillis = connectTimeoutMillis,
+                        body = body,
+                        connectTimeoutMillis = perAddressConnectTimeout,
                         readTimeoutMillis = readTimeoutMillis,
-                        followRedirects = followRedirects,
                         sslSocketFactory = sslSocketFactory,
                         hostnameVerifier = hostnameVerifier,
                         protectSocket = protectSocket,
                         bindNetwork = bindNetwork,
-                        allowedHost = allowedHost,
-                        redirectCount = redirectCount + 1,
                     )
+                    val location = response.headers.entries
+                        .firstOrNull { it.key?.equals("Location", ignoreCase = true) == true }
+                        ?.value?.lastOrNull()
+                    if (followRedirects && response.statusCode in 300..399 && location != null &&
+                        (method.equals("GET", true) || method.equals("HEAD", true))
+                    ) {
+                        if (redirectCount >= 5) {
+                            response.close()
+                            throw IOException("יותר מדי הפניות מהשרת.")
+                        }
+                        val next = URL(url, location)
+                        response.close()
+                        return execute(
+                            url = next,
+                            method = method,
+                            headers = headers,
+                            body = null,
+                            connectTimeoutMillis = connectTimeoutMillis,
+                            readTimeoutMillis = readTimeoutMillis,
+                            followRedirects = followRedirects,
+                            sslSocketFactory = sslSocketFactory,
+                            hostnameVerifier = hostnameVerifier,
+                            protectSocket = protectSocket,
+                            bindNetwork = bindNetwork,
+                            allowedHost = allowedHost,
+                            redirectCount = redirectCount + 1,
+                        )
+                    }
+                    return response
+                } catch (error: Exception) {
+                    lastError = error
                 }
-                return response
-            } catch (error: Exception) {
-                lastError = error
             }
+            return null
         }
-        throw IOException("אי אפשר להתחבר ל־${url.host} בפורט 443.", lastError)
+        tryAddresses(systemAddresses)?.let { return it }
+        val doh = dohAddresses().filterNot { candidate ->
+            systemAddresses.any { it.hostAddress == candidate.hostAddress }
+        }
+        tryAddresses(doh)?.let { return it }
+        val attempts = mutableListOf<Pair<String, Throwable>>()
+        systemError?.let { attempts += "פתרון שם רגיל" to it }
+        lastError?.let { attempts += "חיבור ישיר לכתובת" to it }
+        dohError?.let { attempts += "DNS דרך HTTPS" to it }
+        if (attempts.isEmpty()) {
+            attempts += "חיבור ישיר" to IOException("לא נמצאה כתובת עבור ${url.host}.")
+        }
+        throw IOException(
+            permanentHttpsFailureMessage(url.host, attempts),
+            attempts.last().second,
+        ).apply {
+            attempts.dropLast(1).forEach { addSuppressed(it.second) }
+        }
     }
 
     internal fun openTlsSocket(
@@ -446,7 +633,10 @@ internal object ManualHttpsClient {
             if (!protectSocket(plain)) {
                 throw IOException("אי אפשר להוציא את החיבור מה־VPN המקומי בלי לולאה.")
             }
-            bindNetwork?.bindSocket(plain)
+            // Binding to the physical underlay is belt-and-braces on
+            // top of protect(); a stale underlay (network just lost in
+            // a transition) must not kill an already-protected socket.
+            runCatching { bindNetwork?.bindSocket(plain) }
             plain.connect(InetSocketAddress(address, port), connectTimeoutMillis)
             plain.soTimeout = readTimeoutMillis
             val factory = sslSocketFactory ?: SSLSocketFactory.getDefault() as SSLSocketFactory
@@ -750,6 +940,7 @@ internal object DohClient {
         val input: BufferedInputStream,
         var lastUsedMillis: Long,
         var busy: Boolean = false,
+        var reused: Boolean = false,
     )
 
     private val poolLock = Any()
@@ -772,14 +963,23 @@ internal object DohClient {
     ): ByteArray {
         val deadline = System.nanoTime() + timeoutMillis.coerceAtLeast(250) * 1_000_000L
         var lastError: Exception? = null
-        for (endpoint in endpoints) {
+        var tried = 0
+        for ((index, endpoint) in endpoints.withIndex()) {
             val remaining = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
             if (remaining <= 0) break
+            tried++
             try {
                 return queryEndpoint(
                     endpoint = endpoint,
                     query = query,
-                    timeoutMillis = remaining,
+                    // Cap each endpoint's share of the deadline: the
+                    // first endpoint used to receive all remaining
+                    // time as its connect timeout, so one silently
+                    // dropped endpoint meant the other four were
+                    // never tried at all.
+                    timeoutMillis = dohEndpointTimeoutMillis(
+                        remaining, endpoints.size - index,
+                    ),
                     protectSocket = protectSocket,
                     bindNetwork = bindNetwork,
                 )
@@ -788,7 +988,9 @@ internal object DohClient {
             }
         }
         throw IOException(
-            "DNS דרך HTTPS בפורט 443 לא הגיב. ייתכן שגם פורט 443 לשרת ה־DNS חסום בראוטר או שאין אינטרנט.",
+            "DNS דרך HTTPS בפורט 443 לא הגיב (נוסו $tried שרתים" +
+                (lastError?.let { "; שגיאה אחרונה: ${describeNetworkFailure(it)}" } ?: "") +
+                ").",
             lastError,
         )
     }
@@ -810,19 +1012,50 @@ internal object DohClient {
         val addresses = mutableListOf<InetAddress>()
         var cname: String? = null
         var minTtlSeconds = Long.MAX_VALUE
+        var lastError: Exception? = null
+        // A and AAAA share one deadline and fail independently: an
+        // AAAA failure used to throw away a successful A answer and
+        // fail the whole resolution, and each type got a fresh full
+        // timeout so the pair could take twice the intended budget.
+        val deadline = System.nanoTime() +
+            timeoutMillis.coerceAtLeast(250) * 1_000_000L
         for (type in listOf(1, 28)) {
-            val query = buildDnsQuery(normalized, type)
-            val response = resolveWire(query, timeoutMillis, protectSocket, bindNetwork)
-            val parsed = parseDnsAnswers(response)
-            addresses += parsed.addresses
-            if (parsed.cname != null) cname = parsed.cname
-            if (parsed.minTtlSeconds < minTtlSeconds) minTtlSeconds = parsed.minTtlSeconds
+            val remaining = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
+            if (remaining <= 0) break
+            // Keep some budget for AAAA only while A found nothing;
+            // once IPv4 answers exist they are enough to connect.
+            val budget = if (type == 1) {
+                (remaining * 2 / 3).coerceAtLeast(250)
+            } else {
+                remaining
+            }
+            try {
+                val query = buildDnsQuery(normalized, type)
+                val response = resolveWire(query, budget, protectSocket, bindNetwork)
+                val parsed = parseDnsAnswers(response)
+                addresses += parsed.addresses
+                if (parsed.cname != null) cname = parsed.cname
+                if (parsed.minTtlSeconds < minTtlSeconds) {
+                    minTtlSeconds = parsed.minTtlSeconds
+                }
+            } catch (error: Exception) {
+                lastError = error
+            }
         }
         if (addresses.isEmpty() && cname != null && depth < 3) {
-            return resolveAddresses(cname, timeoutMillis, protectSocket, bindNetwork, depth + 1)
+            val remaining = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
+            if (remaining > 0) {
+                return resolveAddresses(
+                    cname, remaining, protectSocket, bindNetwork, depth + 1,
+                )
+            }
         }
         if (addresses.isEmpty()) {
-            throw UnknownHostException("לא נמצאה כתובת עבור $host דרך DNS over HTTPS.")
+            throw UnknownHostException(
+                "לא נמצאה כתובת עבור $host דרך DNS over HTTPS" +
+                    (lastError?.let { " (${describeNetworkFailure(it)})" } ?: "") +
+                    ".",
+            ).apply { lastError?.let { initCause(it) } }
         }
         val distinct = addresses.distinctBy { it.hostAddress }
         val ttlMillis = (if (minTtlSeconds == Long.MAX_VALUE) 60 else minTtlSeconds)
@@ -839,6 +1072,7 @@ internal object DohClient {
         timeoutMillis: Int,
         protectSocket: (Socket) -> Boolean,
         bindNetwork: Network?,
+        allowPooledRetry: Boolean = true,
     ): ByteArray {
         val poolKey = bindNetwork?.networkHandle?.toString() ?: "default"
         val pooled = borrow(endpoint, poolKey, timeoutMillis, protectSocket, bindNetwork)
@@ -884,7 +1118,17 @@ internal object DohClient {
             release(pooled, reusable = "close" !in connectionHeader)
             return bytes
         } catch (error: Exception) {
+            val wasReused = pooled.reused
             release(pooled, reusable = false)
+            // A pooled keep-alive socket the server already closed
+            // fails the first write/read; that is not an endpoint
+            // failure. Retry once on a fresh connection.
+            if (wasReused && allowPooledRetry) {
+                return queryEndpoint(
+                    endpoint, query, timeoutMillis,
+                    protectSocket, bindNetwork, allowPooledRetry = false,
+                )
+            }
             throw error
         }
     }
@@ -910,6 +1154,7 @@ internal object DohClient {
                 it.endpoint == endpoint && it.poolKey == poolKey && !it.busy
             }?.let {
                 it.busy = true
+                it.reused = true
                 it.lastUsedMillis = now
                 return it
             }

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
@@ -36,6 +37,7 @@ import com.manul.lock.ManulApplication
 import com.manul.lock.ManulHomeLauncher
 import com.manul.lock.MainActivity
 import com.manul.lock.ManulHomeScreen
+import com.manul.lock.PocoHomePressSignal
 import com.manul.lock.manulHomeTheme
 
 class ManulHomeActivity : ComponentActivity() {
@@ -76,11 +78,20 @@ class ManulHomeActivity : ComponentActivity() {
                     android.util.Log.e("ManulHome", "Could not stop lock task", error)
                 }
                 if (!ManulHomeLauncher.isActive(preferences)) {
-                    // Exit finished: owner restores normal Home silently;
+                    // Exit finished: regular/separate Home underneath
+                    // returns first; original only when all layers off.
+                    if (ManulHomeLauncher.applyRegularHomeIfDesired(
+                            this@ManulHomeActivity, preferences,
+                        )
+                    ) {
+                        finish()
+                        return
+                    }
+                    // Owner restores normal Home silently;
                     // without ownership, if Manul is still default the
                     // exact Home selection screen opens instead of leaving
                     // Manul as default behind the stock launcher.
-                    if (ManulHomeLauncher.goHomeAfterExit(this@ManulHomeActivity)) {
+                    if (ManulHomeLauncher.goHomeAfterExit(this@ManulHomeActivity, preferences)) {
                         finish()
                     } else {
                         recreate()
@@ -101,6 +112,14 @@ class ManulHomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         stripGatePinExtras(intent)
         setIntent(intent)
+        // HOME pressed while Manul is already Home: the stock launcher
+        // closes drawer/folder/search/edit and returns to the default
+        // page. Signal the full launcher to do the same.
+        if (intent.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_HOME)
+        ) {
+            PocoHomePressSignal.count++
+        }
         applyImmersiveIfActive()
         refreshModeIfChanged()
     }
@@ -157,7 +176,10 @@ class ManulHomeActivity : ComponentActivity() {
                 ManulHomeLauncher.isDefaultHome(this)
             ) {
                 ManulHomeLauncher.reconcile(this, preferences)
-                ManulHomeLauncher.startLockTaskVerified(this)
+                if (!ManulHomeLauncher.startLockTaskVerified(this)) {
+                    homeGateRequired = true
+                    recreate()
+                }
             }
         }
     }
@@ -197,7 +219,7 @@ class ManulHomeActivity : ComponentActivity() {
                 ManulHomeLauncher.resolvePendingHome(this, preferences)
             }.getOrDefault(false)
             if (rolledBack && !ManulHomeLauncher.isActive(preferences)) {
-                if (ManulHomeLauncher.goHomeAfterExit(this)) finish() else recreate()
+                if (ManulHomeLauncher.goHomeAfterExit(this, preferences)) finish() else recreate()
             } else {
                 // Scheduled/remote/boot without verified Home: gate
                 // screen only, never kiosk content presented as locked.
@@ -236,10 +258,9 @@ class ManulHomeActivity : ComponentActivity() {
             return false
         }
         if (mode == null) {
-            // Turned off behind Settings/schedule/remote: owner restores
-            // normal Home silently; without ownership and Manul still
-            // default, open the exact Home selection screen.
-            if (ManulHomeLauncher.goHomeAfterExit(this)) finish() else recreate()
+            // Turned off behind Settings/schedule/remote: the layer
+            // underneath returns (regular/separate Home, else original).
+            if (ManulHomeLauncher.goHomeAfterExit(this, preferences)) finish() else recreate()
             return true
         }
         if (mode != activeMode || launchConfig(mode, preferences) != activeLaunchConfig) {
@@ -286,7 +307,13 @@ class ManulHomeActivity : ComponentActivity() {
         val preferences = app.securePreferences
         ManulHomeLauncher.reconcile(this, preferences)
         val mode = ManulHomeLauncher.currentMode(preferences) ?: run {
-            // No mode on: owner restore already ran in reconcile. If Manul
+            // No internal mode: regular/separate Home underneath
+            // returns; original only when every layer is off.
+            if (ManulHomeLauncher.applyRegularHomeIfDesired(this, preferences)) {
+                finish()
+                return
+            }
+            // Owner restore already ran in reconcile. If Manul
             // is still default without ownership, open the exact Home
             // selection screen and keep the explanation behind it; only
             // when normal Home really is default do we forward silently.
@@ -301,6 +328,9 @@ class ManulHomeActivity : ComponentActivity() {
             return
         }
         activeMode = mode
+        // Internal mode is the one foreground: close any separate
+        // regular Home task left over it (scheduled/boot entry too).
+        ManulHomeLauncher.finishSeparateHomeTask(this)
         activeLaunchConfig = launchConfig(mode, preferences)
         applyImmersiveIfActive()
         if (mode == "single" &&
@@ -323,12 +353,10 @@ class ManulHomeActivity : ComponentActivity() {
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         val stopFilter = IntentFilter(ACTION_STOP_LOCK_TASK)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(stopLockTaskReceiver, stopFilter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(stopLockTaskReceiver, stopFilter)
-        }
+        ContextCompat.registerReceiver(
+            this, stopLockTaskReceiver, stopFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         stopReceiverRegistered = true
         val hebrew = preferences.getBoolean("hebrew", true)
         setContent {

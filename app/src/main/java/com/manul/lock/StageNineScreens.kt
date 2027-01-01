@@ -228,10 +228,11 @@ internal data class LauncherApp(
     val system: Boolean = false,
     val hidden: Boolean = false,
 )
-internal const val MANUL_WALLPAPER_COUNT = 8
+internal const val MANUL_WALLPAPER_COUNT = 12
 private val wallpaperBaseColors = listOf(
     Color(0xFF2A2370), Color(0xFF123A6E), Color(0xFF11614A), Color(0xFF8A3D1C),
     Color(0xFF1B3A7A), Color(0xFF7A2E12), Color(0xFF4A3410), Color(0xFF5E2452),
+    Color(0xFF073B4C), Color(0xFF14532D), Color(0xFF1B1035), Color(0xFF0B1D3A),
 )
 
 @Composable
@@ -956,7 +957,12 @@ internal fun StageNineScreen(
                         onEndLockTask = {
                             try {
                                 ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
-                                if (ManulHomeLauncher.stopLockTaskVerified(context)) {
+                                // Lock Task belongs to the foreground layer:
+                                // stop it only when no layer underneath
+                                // (scheduled/manual) is still foreground.
+                                if (ManulHomeLauncher.isActive(preferences) ||
+                                    ManulHomeLauncher.stopLockTaskVerified(context)
+                                ) {
                                     notice = strings.lockTaskEnded
                                 } else {
                                     error = strings.policyFailed(
@@ -1332,18 +1338,448 @@ internal fun StageNineScreen(
                                 }
                             }
                         }
-                        // Exactly one switch can be on: the resolved mode.
-                        // A scheduled mode therefore shows as the active
-                        // launcher instead of hiding behind the manual
-                        // flags, and turning it off here returns to the
-                        // manual launcher underneath (or stock Home).
+                        // Regular launcher: part of Manul, but the Home
+                        // screen is the separate Manul Home app. No full
+                        // internal launcher division inside Manul.
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            shape = ManulShapes.extraLarge,
+                            colors = manulCardColors(),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            if (hebrew) "לאונצ׳ר רגיל" else "Regular launcher",
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Text(
+                                            if (hebrew) "מסך הבית של מנעול כמסך בית רגיל, בלי קיוסק ובלי חלוקה מלאה בתוך מנעול"
+                                            else "Manul Home as a regular Home screen, no kiosk",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = ManulHomeLauncher.regularSwitchOn(preferences),
+                                        colors = manulSwitchColors(),
+                                        onCheckedChange = { checked ->
+                                            try {
+                                                ManulHomeLauncher.setRegularLauncher(context, preferences, checked)
+                                            } catch (failure: SecurityException) {
+                                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                            } catch (failure: IllegalStateException) {
+                                                error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                            }
+                                        },
+                                    )
+                                }
+                                // Optional only: downloading/installing the
+                                // separate launcher is the user's choice,
+                                // never automatic and never required.
+                                var homeUpdateMessage by remember { mutableStateOf("") }
+                                var homeUpdateChecked by remember { mutableStateOf("") }
+                                LaunchedEffect(Unit) {
+                                    // Automatic update check for Manul
+                                    // Home, only if it is installed.
+                                    val installed = HomeUpdater.installedHomeVersion(context)
+                                    if (installed != null && HomeUpdater.homeIsStale(context)) {
+                                        // Manul was updated alone: Home is
+                                        // still the old build, so its side
+                                        // menu/drawer are old code. Say so
+                                        // plainly; the button below updates
+                                        // Home itself inside the phone.
+                                        homeUpdateChecked = if (hebrew) {
+                                            "מסך הבית בגרסה ישנה ($installed) ולא התעדכן עם מנעול. לחצו על הורדת מסך הבית כדי לעדכן גם אותו."
+                                        } else {
+                                            "Manul Home is an older build ($installed) and did not update with Manul. Use the Manul Home download button to update it too."
+                                        }
+                                    } else if (installed != null) {
+                                        val latest = kotlinx.coroutines.withContext(
+                                            kotlinx.coroutines.Dispatchers.IO,
+                                        ) { HomeUpdater.latest() }
+                                        homeUpdateChecked = when {
+                                            latest == null -> if (hebrew) {
+                                                "מסך הבית מותקן ($installed); לא נמצא עדכון."
+                                            } else "Manul Home $installed; no update found."
+                                            // versionCode, not tag text: a
+                                            // candidate that cannot install
+                                            // over the current Home (channel
+                                            // switch) is not an update.
+                                            !HomeUpdater.isUpdateAvailable(context, latest) ->
+                                                if (hebrew) "מסך הבית מעודכן ($installed)."
+                                                else "Manul Home is up to date ($installed)."
+                                            else -> if (hebrew) {
+                                                "יש עדכון למסך הבית: ${latest.tag} (מותקן $installed)."
+                                            } else "Manul Home update: ${latest.tag}."
+                                        }
+                                    }
+                                }
+                                if (homeUpdateChecked.isNotBlank()) {
+                                    Text(homeUpdateChecked, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (homeUpdateMessage.isNotBlank()) {
+                                    Text(homeUpdateMessage, style = MaterialTheme.typography.bodySmall)
+                                }
+                                val homeScope = rememberCoroutineScope()
+                                OutlinedButton(
+                                    onClick = {
+                                        // Download + install inside the
+                                        // phone; never opens GitHub.
+                                        homeUpdateMessage = if (hebrew) {
+                                            "מוריד את מסך הבית בתוך הטלפון…"
+                                        } else "Downloading Manul Home…"
+                                        homeScope.launch {
+                                            homeUpdateMessage = kotlinx.coroutines.withContext(
+                                                kotlinx.coroutines.Dispatchers.IO,
+                                            ) { HomeUpdater.downloadAndInstall(context, hebrew) }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        if (hebrew) "הורדת לאונצ׳ר מסך הבית (אופציה)"
+                                        else "Download Manul Home launcher (optional)",
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        try {
+                                            ManulHomeLauncher.uninstallSeparateHome(context, preferences)
+                                        } catch (failure: Exception) {
+                                            error = strings.policyFailed(failure.localizedMessage.orEmpty())
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        if (hebrew) "הסרת מסך הבית בלבד (אישור מערכת)"
+                                        else "Remove Manul Home only (system confirmation)",
+                                    )
+                                }
+                            }
+                        }
+                        // Second space base-plus: clearly explained here
+                        // inside Manul; outside, a neutral system user
+                        // with an ordinary, unrevealing exit.
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            shape = ManulShapes.extraLarge,
+                            colors = manulCardColors(),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                val secondSpaceScope = rememberCoroutineScope()
+                                var secondSpaceTick by remember { mutableIntStateOf(0) }
+                                var secondSpaceMessage by remember { mutableStateOf("") }
+                                var confirmDeleteSecondSpace by remember { mutableStateOf(false) }
+                                var secondSpacePassword by remember { mutableStateOf("") }
+                                var confirmRecreateSecondSpace by remember { mutableStateOf(false) }
+                                val secondSpace = remember(secondSpaceTick) {
+                                    SecondSpace.status(context, preferences, adminComponent, hebrew)
+                                }
+                                Text(
+                                    if (hebrew) "מרחב שני" else "Second space",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    secondSpace.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (secondSpaceMessage.isNotBlank()) {
+                                    Text(secondSpaceMessage, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (secondSpace.currentUserId != 0) {
+                                    Button(
+                                        onClick = {
+                                            secondSpaceMessage = SecondSpace.repairInside(
+                                                context, adminComponent, hebrew,
+                                            )
+                                            secondSpaceTick++
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "התקנת מנעול ומסך בית כאן מבפנים" else "Install Manul and Home here from inside")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            // switchBack sleeps between
+                                            // logout retries: never on the
+                                            // main thread.
+                                            secondSpaceScope.launch {
+                                                secondSpaceMessage =
+                                                    kotlinx.coroutines.withContext(
+                                                        kotlinx.coroutines.Dispatchers.IO,
+                                                    ) {
+                                                        SecondSpace.switchBack(
+                                                            context, adminComponent, hebrew,
+                                                        )
+                                                    }
+                                                secondSpaceTick++
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "חזרה למרחב הראשון" else "Back to first space")
+                                    }
+                                } else if (!secondSpace.exists) {
+                                    Button(
+                                        onClick = {
+                                            secondSpaceScope.launch {
+                                            secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.create(
+                                                context, preferences, adminComponent, hebrew,
+                                            ) }
+                                            secondSpaceTick++
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "יצירת מרחב שני" else "Create second space")
+                                    }
+                                } else if (secondSpace.kind != SecondSpace.Kind.MANAGED) {
+                                    // Legacy or unverified space: no entry
+                                    // button at all, so nobody can walk
+                                    // back into the trap. Data is left
+                                    // untouched unless the user explicitly
+                                    // confirms delete-and-recreate below.
+                                    Button(
+                                        onClick = { confirmRecreateSecondSpace = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            if (hebrew) "מחיקת הישן ויצירת מרחב מנוהל"
+                                            else "Delete old and create managed space",
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { confirmDeleteSecondSpace = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "מחיקת המרחב השני בלבד" else "Delete second space only")
+                                    }
+                                } else {
+                                    OutlinedTextField(
+                                        value = secondSpacePassword,
+                                        onValueChange = { secondSpacePassword = it },
+                                        label = {
+                                            Text(
+                                                if (SecondSpace.hasPassword(preferences)) {
+                                                    if (hebrew) "סיסמת המרחב השני" else "Second space password"
+                                                } else if (hebrew) "קביעת סיסמה למרחב השני" else "Set second space password",
+                                            )
+                                        },
+                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    // Clear password flow: a separate
+                                    // save/confirm button with success
+                                    // or error, then entry. Entry is
+                                    // never hidden behind install state:
+                                    // Manul is already the manager
+                                    // inside, with a return button, and
+                                    // Home installs from inside.
+                                    OutlinedButton(
+                                        onClick = {
+                                            // PBKDF2 hashing is IO/CPU work:
+                                            // run it off the main thread.
+                                            val entered = secondSpacePassword
+                                            secondSpaceScope.launch {
+                                                secondSpaceMessage =
+                                                    kotlinx.coroutines.withContext(
+                                                        kotlinx.coroutines.Dispatchers.IO,
+                                                    ) {
+                                                        when {
+                                                            entered.length < 4 ->
+                                                                if (hebrew) "הסיסמה קצרה מדי: לפחות 4 תווים." else "Password too short: at least 4 characters."
+                                                            !SecondSpace.hasPassword(preferences) -> {
+                                                                SecondSpace.setPassword(preferences, entered)
+                                                                if (hebrew) "הסיסמה נשמרה. עכשיו לחץ מעבר למרחב השני." else "Password saved. Now tap switch."
+                                                            }
+                                                            SecondSpace.checkPassword(preferences, entered) ->
+                                                                if (hebrew) "הסיסמה נכונה. עכשיו לחץ מעבר למרחב השני." else "Password correct. Now tap switch."
+                                                            else ->
+                                                                if (hebrew) "סיסמת המרחב השני שגויה." else "Wrong second space password."
+                                                        }
+                                                    }
+                                                secondSpaceTick++
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            if (SecondSpace.hasPassword(preferences)) {
+                                                if (hebrew) "אישור סיסמה" else "Confirm password"
+                                            } else if (hebrew) "שמירת סיסמה" else "Save password",
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            // One password check, on IO
+                                            // (PBKDF2), then the switch on
+                                            // IO too. Before, the main
+                                            // thread hashed twice per tap.
+                                            val entered = secondSpacePassword
+                                            secondSpaceScope.launch {
+                                                val verdict =
+                                                    kotlinx.coroutines.withContext(
+                                                        kotlinx.coroutines.Dispatchers.IO,
+                                                    ) {
+                                                        when {
+                                                            entered.length < 4 -> false to
+                                                                if (hebrew) "הסיסמה קצרה מדי: לפחות 4 תווים." else "Password too short: at least 4 characters."
+                                                            !SecondSpace.hasPassword(preferences) -> {
+                                                                SecondSpace.setPassword(preferences, entered)
+                                                                true to
+                                                                    if (hebrew) "הסיסמה נשמרה, עוברים למרחב השני להתקנה מבפנים…" else "Password saved, switching…"
+                                                            }
+                                                            !SecondSpace.checkPassword(preferences, entered) ->
+                                                                false to
+                                                                    if (hebrew) "סיסמת המרחב השני שגויה." else "Wrong second space password."
+                                                            else -> true to
+                                                                if (hebrew) "הסיסמה נכונה, עוברים למרחב השני…" else "Password correct, switching…"
+                                                        }
+                                                    }
+                                                secondSpaceMessage = verdict.second
+                                                if (verdict.first) {
+                                                    secondSpaceMessage =
+                                                        kotlinx.coroutines.withContext(
+                                                            kotlinx.coroutines.Dispatchers.IO,
+                                                        ) {
+                                                            SecondSpace.switchTo(
+                                                                context, preferences,
+                                                                adminComponent, hebrew,
+                                                            )
+                                                        }
+                                                }
+                                                secondSpaceTick++
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            if (secondSpace.ready) {
+                                                if (hebrew) "מעבר למרחב השני" else "Switch to second space"
+                                            } else if (hebrew) "מעבר למרחב השני להתקנה מבפנים"
+                                            else "Enter second space to install from inside",
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { confirmDeleteSecondSpace = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(if (hebrew) "מחיקת המרחב השני" else "Delete second space")
+                                    }
+                                }
+                                if (confirmRecreateSecondSpace) {
+                                    AlertDialog(
+                                        onDismissRequest = { confirmRecreateSecondSpace = false },
+                                        title = {
+                                            Text(
+                                                if (hebrew) "למחוק את המרחב הישן וליצור מנוהל?"
+                                                else "Delete the old space and create a managed one?",
+                                            )
+                                        },
+                                        text = {
+                                            Text(
+                                                if (hebrew) {
+                                                    "כל האפליקציות, החשבונות והקבצים שבמרחב השני הישן " +
+                                                        "יימחקו לצמיתות, ואי אפשר לבטל. המשתמש הראשי לא " +
+                                                        "ייפגע. רק אם בטוח שאין שם שום דבר שצריך, לאשר. " +
+                                                        "במקומו ייווצר מרחב שני חדש שבו מנעול היא המנהלת " +
+                                                        "ויש כפתור חזרה."
+                                                } else {
+                                                    "Everything in the old second space will be permanently " +
+                                                        "deleted. The primary user is not affected. A new " +
+                                                        "managed space with a return button will be created."
+                                                },
+                                            )
+                                        },
+                                        confirmButton = {
+                                            Button(onClick = {
+                                                confirmRecreateSecondSpace = false
+                                                secondSpaceScope.launch {
+                                                secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.deleteAndRecreateManaged(
+                                                    context, preferences, adminComponent, hebrew,
+                                                ) }
+                                                secondSpaceTick++
+                                                }
+                                            }) {
+                                                Text(if (hebrew) "מחיקה ויצירה מחדש" else "Delete and recreate")
+                                            }
+                                        },
+                                        dismissButton = {
+                                            OutlinedButton(onClick = { confirmRecreateSecondSpace = false }) {
+                                                Text(if (hebrew) "ביטול" else "Cancel")
+                                            }
+                                        },
+                                    )
+                                }
+                                if (confirmDeleteSecondSpace) {
+                                    AlertDialog(
+                                        onDismissRequest = { confirmDeleteSecondSpace = false },
+                                        title = {
+                                            Text(if (hebrew) "למחוק את המרחב השני?" else "Delete second space?")
+                                        },
+                                        text = {
+                                            Text(
+                                                if (hebrew) {
+                                                    "כל האפליקציות, החשבונות והקבצים שבמרחב השני יימחקו. " +
+                                                        "המשתמש הראשי לא ייפגע. אי אפשר לבטל אחרי המחיקה."
+                                                } else {
+                                                    "Everything in the second space will be deleted."
+                                                },
+                                            )
+                                        },
+                                        confirmButton = {
+                                            Button(onClick = {
+                                                confirmDeleteSecondSpace = false
+                                                secondSpaceScope.launch {
+                                                secondSpaceMessage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SecondSpace.delete(
+                                                    context, preferences, adminComponent, hebrew,
+                                                ) }
+                                                secondSpaceTick++
+                                                }
+                                            }) {
+                                                Text(if (hebrew) "מחיקה" else "Delete")
+                                            }
+                                        },
+                                        dismissButton = {
+                                            OutlinedButton(onClick = { confirmDeleteSecondSpace = false }) {
+                                                Text(if (hebrew) "ביטול" else "Cancel")
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        // Every mode is a separate switch (regular
+                        // launcher above included): turning one on or
+                        // off never cancels another. The foreground is
+                        // the scheduled mode, else the last manual mode
+                        // turned on; turning it off returns underneath.
                         val modes = buildList {
                             if (consoleModeOptionVisible) add(Triple(ManulHomeLauncher.CONSOLE_ENABLED, if (hebrew) "מצב קונסולה (Manul Console)" else "Console mode", ManulHomeLauncher.MODE_CONSOLE))
                             if (singleKioskOptionVisible) add(Triple(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, if (hebrew) "קיוסק לאפליקציה או אתר בודד" else "Single-app or website kiosk", ManulHomeLauncher.MODE_SINGLE))
                             if (multiKioskOptionVisible) add(Triple(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, if (hebrew) "קיוסק לכמה אפליקציות" else "Multi-app kiosk", ManulHomeLauncher.MODE_MULTI))
                         }
                         modes.forEach { (key, title, modeName) ->
-                            val enabled = resolvedMode == modeName
+                            // Each switch shows its own mode only: its
+                            // manual flag, or this mode running from
+                            // time management. Another mode being
+                            // foreground does not turn this switch off.
+                            val scheduledMode = preferences.getString(
+                                ManulHomeLauncher.SCHEDULED_HOME_MODE, null,
+                            )
+                            val scheduledName = when (modeName) {
+                                ManulHomeLauncher.MODE_SINGLE -> "SINGLE_KIOSK"
+                                ManulHomeLauncher.MODE_MULTI -> "MULTI_KIOSK"
+                                else -> "CONSOLE"
+                            }
+                            // Switch = this manual mode only. A scheduled
+                            // layer above it is shown as its own note and
+                            // is never cancelled by this switch.
+                            val enabled = preferences.getBoolean(key, false)
+                            val scheduledActive = scheduledMode == scheduledName
                             // Tapping the mode card itself (not just the
                             // button below) opens that mode's options
                             // menu: floating-menu icons, wallpapers and
@@ -1369,7 +1805,12 @@ internal fun StageNineScreen(
                                         Column(Modifier.weight(1f)) {
                                             Text(title, style = MaterialTheme.typography.titleMedium)
                                             Text(
-                                                if (hebrew) "לחץ לפתיחת אפשרויות המצב" else "Tap to open this mode's options",
+                                                when {
+                                                scheduledActive && hebrew -> "פעיל עכשיו מניהול זמנים"
+                                                scheduledActive -> "Now active from time management"
+                                                hebrew -> "לחץ לפתיחת אפשרויות המצב"
+                                                else -> "Tap to open this mode's options"
+                                            },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
@@ -2608,6 +3049,21 @@ internal fun FloatingIconsDraftDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                // Grant pre-check, before entering the kiosk: tiles
+                // Android would refuse are warned about here and stay
+                // hidden in the shade until the grant exists.
+                val tileGrants = remember(context) { readKioskTileGrants(context) }
+                if (kioskFloatingIcons.any {
+                        kioskTileMissingGrant(it.key, tileGrants) ==
+                            KioskTileGrant.INSTALLER_WRITE_SECURE
+                    }
+                ) {
+                    Text(
+                        kioskTileInstallerHint(hebrew),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 kioskFloatingIcons.forEach { item ->
                     val checked = draft[item.key] == true
                     Row(
@@ -2629,6 +3085,18 @@ internal fun FloatingIconsDraftDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                kioskTileMissingGrant(item.key, tileGrants)?.let { grant ->
+                                    Text(
+                                        "⚠ " + kioskTileGrantLabel(grant, hebrew) +
+                                            if (kioskTileHiddenInShade(grant)) {
+                                                if (hebrew) " — לא יופיע בתפריט" else " — hidden in the menu"
+                                            } else {
+                                                ""
+                                            },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                         val onChange: (Boolean) -> Unit = { draft = draft + (item.key to it) }
@@ -2655,6 +3123,18 @@ internal fun FloatingIconsDraftDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                kioskTileMissingGrant(item.key, tileGrants)?.let { grant ->
+                                    Text(
+                                        "⚠ " + kioskTileGrantLabel(grant, hebrew) +
+                                            if (kioskTileHiddenInShade(grant)) {
+                                                if (hebrew) " — לא יופיע בתפריט" else " — hidden in the menu"
+                                            } else {
+                                                ""
+                                            },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                     }
@@ -3253,7 +3733,7 @@ private fun KioskToggle(
 private fun ExitKioskButton(context: Context, preferences: SharedPreferences, hebrew: Boolean) {
     val exit = {
         try {
-            ManulHomeLauncher.exitAll(context, preferences)
+            ManulHomeLauncher.exitForeground(context, preferences)
         } catch (failure: SecurityException) {
             android.widget.Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", android.widget.Toast.LENGTH_LONG).show()
         } catch (failure: IllegalStateException) {
@@ -3266,7 +3746,7 @@ private fun ExitKioskButton(context: Context, preferences: SharedPreferences, he
         onClick = exit,
         modifier = Modifier.fillMaxWidth().controllerActivation(exit).stageNineFocusRing().focusable(),
     ) {
-        Text(if (hebrew) "צא מקיוסק וחזור למסך הבית הרגיל" else "Exit kiosk and return to normal Home")
+        Text(if (hebrew) "צא מהמצב הנוכחי וחזור למצב שמתחתיו" else "Exit current mode and return to the one underneath")
     }
 }
 
@@ -3429,6 +3909,53 @@ private fun saveKioskFolders(preferences: SharedPreferences, folders: Map<String
     editor.apply()
 }
 
+/** Internal vendor/system services are not user apps: keep them out of
+ *  the drawer/search while keeping useful system apps (Settings,
+ *  Phone, Camera, Gallery, Clock, Files, Play, browser...). */
+internal fun isInternalSystemService(
+    packageName: String,
+    label: String,
+    system: Boolean,
+    category: Int,
+): Boolean {
+    if (!system) return false
+    val pkg = packageName.lowercase()
+    val useful = listOf(
+        "com.android.settings", "com.android.dialer", "com.google.android.dialer",
+        "com.android.contacts", "com.google.android.contacts", "com.android.camera",
+        "com.google.android.googlecamera", "com.android.gallery", "com.google.android.apps.photos",
+        "com.android.deskclock", "com.google.android.deskclock", "com.android.calendar",
+        "com.google.android.calendar", "com.android.calculator", "com.google.android.calculator",
+        "com.android.documentsui", "com.google.android.documentsui", "com.android.chrome",
+        "com.android.vending", "com.android.mms", "com.google.android.apps.messaging",
+        "com.miui.gallery", "com.android.camera2", "com.sec.android.app.camera",
+        "com.samsung.android.dialer", "com.samsung.android.contacts",
+        "com.android.soundrecorder", "com.android.fmradio", "com.android.browser",
+        "com.google.android.apps.maps", "com.google.android.youtube",
+        "com.android.stk", "com.android.simtoolkit",
+    )
+    if (useful.any { pkg == it || pkg.startsWith("$it.") }) return false
+    val internalPrefixes = listOf(
+        "com.mediatek.", "com.mtk.", "vendor.", "com.qualcomm.", "com.qti.",
+        "com.android.internal", "com.sec.factory", "com.samsung.android.service.",
+        "com.miui.analytics", "com.xiaomi.joyose", "com.android.cts",
+        "com.android.shell", "com.android.providers.", "com.android.server.",
+        "org.codeaurora.", "com.spreadtrum.", "com.unisoc.", "com.transsion.",
+    )
+    if (internalPrefixes.any { pkg.startsWith(it) }) return true
+    val cleanLabel = label.trim()
+    // Never hide a real launchable app for a short/uppercase label or
+    // a missing label: only known vendor service names are internal.
+    if (cleanLabel in setOf("MTK", "STNFC", "DTI", "NFC Service")) return true
+    val internalWords = listOf(
+        "factory", "engineer", "nvram", "cit test", "hardware test",
+        "mmi test", "aging test", "debug logger", "log service",
+    )
+    if (internalWords.any { cleanLabel.lowercase().contains(it) }) return true
+    return false
+}
+
+
 internal fun launcherApps(context: Context): List<LauncherApp> {
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     // MATCH_ALL keeps Device-Owner-hidden apps in Manul's own settings
@@ -3447,8 +3974,16 @@ internal fun launcherApps(context: Context): List<LauncherApp> {
     val resolvedApps = resolved.mapNotNull { info ->
         val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
         if (packageName == context.packageName) return@mapNotNull null
+        val label = info.loadLabel(context.packageManager).toString()
+        val appInfo = info.activityInfo.applicationInfo
+        if (isInternalSystemService(
+                packageName, label,
+                appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
+                appInfo.category,
+            )
+        ) return@mapNotNull null
         LauncherApp(
-            info.loadLabel(context.packageManager).toString(),
+            label,
             packageName,
             info.activityInfo.applicationInfo.category,
             info.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
@@ -3510,11 +4045,22 @@ internal fun launchApp(
                 .setComponent(ComponentName(info.packageName, info.name))
         }
     }.getOrNull()
-    val launchIntent = explicit
-        ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
+    // Settings must open the MAIN system Settings screen, never
+    // Safety & Emergency: one shared verified resolver for every
+    // launcher surface (internal, separate Home, vault, search).
+    val settingsIntent = if (isMainSettingsPackage(packageName)) {
+        mainSettingsIntent(context)
+    } else null
+    // Prefer Android's own launch intent (the real main activity);
+    // the explicit query is only a fallback for alias-only apps.
+    val launchIntent = settingsIntent
         ?: context.packageManager.getLaunchIntentForPackage(packageName)
+        ?: explicit
+        ?: (if (androidTvMode) context.packageManager.getLeanbackLaunchIntentForPackage(packageName) else null)
     if (launchIntent == null) { unavailable(); return }
-    if (context is Activity) {
+    if (settingsIntent != null) {
+        // flags already set above; do not add SINGLE_TOP task reuse
+    } else if (context is Activity) {
         // Approved app opened from the launcher/settings foreground joins
         // that task where Android allows, so Back at its root returns to
         // Manul instead of escaping to the stock Home. Single-task apps
@@ -3691,10 +4237,12 @@ private fun restoreGlobalLandscape(
 private val wallpaperNames = listOf(
     "Aurora Lake", "Silk Waves", "Forest Waterfall", "Sunset Beach",
     "Snowy Mountain Night", "Autumn Lake", "Night Gold", "Rose Mist",
+    "Ocean Dawn", "Misty Valley", "Violet Silk", "Desert Moon",
 )
 private val hebrewWallpaperNames = listOf(
     "אגם הזוהר", "גלי משי", "מפל ביער", "שקיעה בחוף",
     "הר מושלג בלילה", "אגם סתיו", "זהב לילה", "ורוד ערפל",
+    "שחר על הים", "עמק ערפל", "משי סגול", "ירח במדבר",
 )
 
 internal fun wallpaperName(index: Int, hebrew: Boolean = false): String {
@@ -3711,13 +4259,19 @@ private fun wallpaperColor(index: Int): Color =
 // The photos ship as Base64 text assets (assets/wallpapers/*.b64.txt,
 // JPEG 1024px) instead of binary drawable resources, so they can be
 // pushed through text-only tooling; they are decoded once and cached.
-private val wallpaperAssetNames = listOf(
+private val wallpaperAssetNames = listOf<String?>(
     "manul_wallpaper_aurora_lake",
     "manul_wallpaper_silk_waves",
     "manul_wallpaper_waterfall",
     "manul_wallpaper_sunset_beach",
     "manul_wallpaper_snowy_mountain",
     "manul_wallpaper_autumn_lake",
+    null,
+    null,
+    "manul_wallpaper_ocean_dawn",
+    "manul_wallpaper_misty_valley",
+    "manul_wallpaper_violet_silk",
+    "manul_wallpaper_desert_moon",
 )
 
 private val wallpaperBitmapCache = HashMap<String, android.graphics.Bitmap?>()
@@ -3749,9 +4303,10 @@ internal fun ScenicWallpaper(index: Int, modifier: Modifier = Modifier) {
         initialValue = null,
         normalized,
     ) {
-        value = if (normalized < wallpaperAssetNames.size) {
+        val asset = wallpaperAssetNames.getOrNull(normalized)
+        value = if (asset != null) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                loadWallpaperBitmap(context, wallpaperAssetNames[normalized])
+                loadWallpaperBitmap(context, asset)
             }
         } else {
             null

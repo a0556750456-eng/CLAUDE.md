@@ -135,9 +135,9 @@ data class GeofenceZoneEntity(
     // above mirror the first range for older readers.
     @ColumnInfo(defaultValue = "''") val groupId: String = "",
     @ColumnInfo(defaultValue = "''") val activeRanges: String = "",
-    // Same two choices as weekly schedules: block inside the zone, or
-    // allow only inside it; applied by hiding or temporary suspension.
-    // Defaults keep the previous zone behavior (block + suspension).
+    // Same two choices as weekly schedules: closed inside the zone
+    // (hide/temporary suspension), or open inside it -- a permit only,
+    // silent outside. Defaults keep block + suspension.
     @ColumnInfo(defaultValue = "'BLOCK_DURING_RANGE'") val appPolicy: String = "BLOCK_DURING_RANGE",
     @ColumnInfo(defaultValue = "'DISABLE'") val appAction: String = "DISABLE",
     // Days the zone applies, same mask as weekly schedules
@@ -148,6 +148,13 @@ data class GeofenceZoneEntity(
 /** Group identity of a zone row; legacy rows are their own group. */
 internal val GeofenceZoneEntity.effectiveGroupId: String
     get() = groupId.ifBlank { id }
+
+/**
+ * Radius actually used: at least 500 m, only ever enlarged above it.
+ * A legacy/imported smaller radius is raised, never honoured.
+ */
+internal val GeofenceZoneEntity.effectiveRadiusMeters: Float
+    get() = ZoneRadiusPolicy.normalize(radiusMeters)
 
 /** All active-hour ranges of the zone (legacy single window fallback). */
 internal fun GeofenceZoneEntity.parsedActiveRanges(): List<Pair<Int, Int>> {
@@ -192,6 +199,17 @@ internal fun GeofenceZoneEntity.isActiveAt(dateTime: java.time.ZonedDateTime): B
         }
     }
 }
+
+/**
+ * True when this place's condition is met right now: enabled, proven
+ * inside ([activeZoneIds] holds only GPS-proven entries, kept through
+ * UNKNOWN), and inside its active days/hours. Only then does the zone
+ * govern, block or permit; otherwise it waits silently.
+ */
+internal fun GeofenceZoneEntity.isConditionMetAt(
+    activeZoneIds: Set<String>,
+    dateTime: java.time.ZonedDateTime,
+): Boolean = enabled && id in activeZoneIds && isActiveAt(dateTime)
 
 /** Next moment the zone's day/hours state may change after [now]. */
 internal fun GeofenceZoneEntity.nextActiveHoursBoundary(now: Instant, zoneId: ZoneId): Instant? {

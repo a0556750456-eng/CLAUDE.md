@@ -101,7 +101,26 @@ internal enum class AppLockUnlockMode(val key: String) {
     }
 }
 
+// Safety cap: until-close/until-exit sessions also end after 24 hours,
+// so a missed close/exit event can never leave an app open forever.
+internal const val APP_LOCK_MAX_SESSION_MS = 24L * 60 * 60 * 1000
+
+internal fun appLockDeadlineElapsedMs(
+    mode: AppLockUnlockMode,
+    nowElapsedMs: Long,
+    timerMinutes: Int,
+): Long = when (mode) {
+    AppLockUnlockMode.UNTIL_CLOSE,
+    AppLockUnlockMode.UNTIL_EXIT,
+    -> nowElapsedMs + APP_LOCK_MAX_SESSION_MS
+    AppLockUnlockMode.TIMER -> nowElapsedMs + timerMinutes * 60_000L
+}
+
 internal object AppLockStore {
+    // One monitor for every read-modify-write of the store: UI, remote
+    // mirror, restore and the accessibility service share this state,
+    // and two writers in the same moment must not overwrite each other.
+    private val storeLock = Any()
     const val KEY_ENABLED = "app_lock_enabled"
     const val KEY_PACKAGES = "app_lock_packages"
     const val KEY_UNLOCK_MODE = "app_lock_unlock_mode"
@@ -114,8 +133,8 @@ internal object AppLockStore {
     // constant (value 24, right after the public ACTIVITY_STOPPED=23),
     // so it cannot be referenced by name against the public SDK.
     // The numeric event type is what queryEvents reports; if a device
-    // never surfaces it, until-close sessions simply persist until
-    // relock/reboot, as documented on onAppReturned.
+    // never surfaces it, until-close sessions persist until relock,
+    // reboot or the 24-hour safety cap, as documented on onAppReturned.
     private const val EVENT_ACTIVITY_DESTROYED = 24
 
     fun unlockMode(preferences: SharedPreferences): AppLockUnlockMode =
@@ -132,7 +151,7 @@ internal object AppLockStore {
         preferences: SharedPreferences,
         mode: AppLockUnlockMode,
         timerMinutes: Int = unlockTimerMinutes(preferences),
-    ) {
+    ) = synchronized(storeLock) {
         check(
             preferences.edit()
                 .putString(KEY_UNLOCK_MODE, mode.key)
@@ -165,7 +184,8 @@ internal object AppLockStore {
 
     private val unlockSessions = ConcurrentHashMap<String, UnlockSession>()
 
-    fun setEnabled(preferences: SharedPreferences, enabled: Boolean) {
+    fun setEnabled(preferences: SharedPreferences, enabled: Boolean) =
+        synchronized(storeLock) {
         if (enabled) {
             // Never gate apps with no way in, whoever flips the switch
             // (local UI, remote mirror, restore): a separate app-lock
@@ -185,16 +205,17 @@ internal object AppLockStore {
         }
         check(editor.commit()) { "Could not save the app-lock switch." }
         if (!enabled) unlockSessions.clear()
-    }
+        }
 
-    fun setLocked(preferences: SharedPreferences, packageName: String, locked: Boolean) {
+    fun setLocked(preferences: SharedPreferences, packageName: String, locked: Boolean) =
+        synchronized(storeLock) {
         val updated = lockedPackages(preferences).toMutableSet()
         if (locked) updated += packageName else updated -= packageName
         check(preferences.edit().putStringSet(KEY_PACKAGES, updated).commit()) {
             "Could not save the app-lock selection."
         }
-        if (!locked) relock(preferences, packageName)
-    }
+        if (!locked) unlockSessions.remove(packageName)
+        }
 
     fun isUnlocked(preferences: SharedPreferences, packageName: String): Boolean {
         val session = unlockSessions[packageName] ?: return false
@@ -205,31 +226,25 @@ internal object AppLockStore {
         return true
     }
 
-    fun unlock(preferences: SharedPreferences, packageName: String) {
-        val deadline = when (unlockMode(preferences)) {
-            // No clock deadline: the session ends on close (detected in
-            // the accessibility service), on leaving, or on relock.
-            AppLockUnlockMode.UNTIL_CLOSE,
-            AppLockUnlockMode.UNTIL_EXIT,
-            -> Long.MAX_VALUE
-            AppLockUnlockMode.TIMER ->
-                SystemClock.elapsedRealtime() +
-                    unlockTimerMinutes(preferences) * 60_000L
-        }
+    fun unlock(preferences: SharedPreferences, packageName: String) =
+        synchronized(storeLock) {
+        val mode = unlockMode(preferences)
+        val now = SystemClock.elapsedRealtime()
+        val deadline = appLockDeadlineElapsedMs(mode, now, unlockTimerMinutes(preferences))
         unlockSessions[packageName] = UnlockSession(
             deadlineElapsedMs = deadline,
             unlockedAtWallMs = System.currentTimeMillis(),
         )
-        if (unlockMode(preferences) == AppLockUnlockMode.TIMER) {
-            AppLockAccessibilityService.scheduleTimerExpiry(
-                packageName,
-                unlockTimerMinutes(preferences) * 60_000L,
-            )
+        // Expiry check at the deadline for every mode: timer sessions
+        // end on time, until-close/until-exit at the 24-hour cap.
+        AppLockAccessibilityService.scheduleTimerExpiry(
+            packageName,
+            (deadline - now).coerceAtLeast(1_000L),
+        )
         }
-    }
 
     fun relock(preferences: SharedPreferences, packageName: String) {
-        unlockSessions.remove(packageName)
+        synchronized(storeLock) { unlockSessions.remove(packageName) }
     }
 
     /** The unlocked app stopped being foreground. Returns true when the
@@ -267,7 +282,8 @@ internal object AppLockStore {
     /** The app came to the foreground again. In until-close mode, an
      *  activity destroyed after the exit (swiped from Recents, closed)
      *  ends the session before the gate decision. Needs usage access;
-     *  without it the session simply persists until relock/reboot. */
+     *  without it the session persists until relock, reboot or the
+     *  24-hour safety cap. */
     fun onAppReturned(
         context: Context,
         preferences: SharedPreferences,
@@ -320,7 +336,7 @@ internal object AppLockStore {
         return false
     }
 
-    fun relockAll(preferences: SharedPreferences) {
+    fun relockAll(preferences: SharedPreferences) = synchronized(storeLock) {
         unlockSessions.clear()
         // Clear legacy persisted deadlines too, so an upgraded install
         // cannot resurrect a wall-clock session.
@@ -330,7 +346,7 @@ internal object AppLockStore {
             legacy.forEach { editor.remove(it) }
             editor.commit()
         }
-    }
+        }
 
     fun shouldGate(preferences: SharedPreferences, packageName: String?): Boolean {
         if (packageName.isNullOrBlank() || packageName == "com.manul.lock") return false
@@ -643,7 +659,7 @@ internal fun AppLockScreen(
                         if (hebrew) {
                             "זיהוי סגירה דורש גישה לנתוני שימוש; בלעדיה הפתיחה נשארת עד נעילת הכול או אתחול."
                         } else {
-                            "Detecting a close needs usage access; without it the unlock stays until relock or reboot."
+                            "Detecting a close needs usage access; without it the unlock stays until relock, reboot or 24 hours."
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -847,23 +863,35 @@ class AppLockAccessibilityService : AccessibilityService() {
     @Volatile private var cachedEnabled = false
     @Volatile private var cachedLockedPackages: Set<String> = emptySet()
     @Volatile private var cachedInputMethodPackages: Set<String> = emptySet()
-    private var preferencesListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+    // One listener instance for the service's whole life, plus the
+    // exact preferences it was registered on. Creating a fresh
+    // listener on every onServiceConnected (rebinds reuse the service
+    // instance) leaked the previous one: only the last was ever
+    // unregistered, so dead listeners kept refreshing cached policy.
+    private val preferencesListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            if (key == null || key == AppLockStore.KEY_ENABLED ||
+                key == AppLockStore.KEY_PACKAGES
+            ) {
+                refreshCachedPolicy(prefs)
+            }
+        }
+    private var registeredPreferences: SharedPreferences? = null
+
+    private fun unregisterPreferencesListener() {
+        registeredPreferences?.unregisterOnSharedPreferenceChangeListener(preferencesListener)
+        registeredPreferences = null
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        unregisterPreferencesListener()
         val preferences = (applicationContext as? ManulApplication)?.securePreferences
         if (preferences != null) {
             refreshCachedPolicy(preferences)
-            val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-                if (key == null || key == AppLockStore.KEY_ENABLED ||
-                    key == AppLockStore.KEY_PACKAGES
-                ) {
-                    refreshCachedPolicy(prefs)
-                }
-            }
-            preferencesListener = listener
-            preferences.registerOnSharedPreferenceChangeListener(listener)
+            preferences.registerOnSharedPreferenceChangeListener(preferencesListener)
+            registeredPreferences = preferences
         }
         cachedInputMethodPackages = runCatching {
             (getSystemService(INPUT_METHOD_SERVICE)
@@ -878,16 +906,14 @@ class AppLockAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        unregisterPreferencesListener()
+        expiryHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        preferencesListener?.let { listener ->
-            (applicationContext as? ManulApplication)?.securePreferences
-                ?.unregisterOnSharedPreferenceChangeListener(listener)
-        }
-        preferencesListener = null
+        unregisterPreferencesListener()
         expiryHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         super.onDestroy()
@@ -964,6 +990,26 @@ class AppLockAccessibilityService : AccessibilityService() {
     private var foregroundPackage: String? = null
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // One unexpected failure in a single event must never kill the
+        // service and with it all app-lock enforcement.
+        try {
+            handleAccessibilityEvent(event)
+        } catch (error: StackOverflowError) {
+            // Defense in depth (fresh-log StackOverflow): a stack
+            // overflow in one event must not kill app-lock enforcement.
+            android.util.Log.e("ManulAppLock", "Accessibility event overflowed", error)
+        } catch (error: Exception) {
+            android.util.Log.e("ManulAppLock", "Accessibility event failed", error)
+            runCatching {
+                (applicationContext as? ManulApplication)?.recordLog(
+                    "ERROR",
+                    "אירוע נגישות של נעילת אפליקציות נכשל: ${error.message}",
+                )
+            }
+        }
+    }
+
+    private fun handleAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val packageName = event.packageName?.toString() ?: return
         if (!cachedEnabled) {
@@ -1064,7 +1110,11 @@ class AppLockGateActivity : ComponentActivity() {
                     appLabel = appLabel,
                     onUnlocked = {
                         AppLockStore.unlock(preferences, targetPackage)
-                        packageManager.getLaunchIntentForPackage(targetPackage)
+                        (if (isMainSettingsPackage(targetPackage)) {
+                            mainSettingsIntent(this@AppLockGateActivity)
+                        } else {
+                            packageManager.getLaunchIntentForPackage(targetPackage)
+                        })
                             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             ?.let { runCatching { startActivity(it) } }
                         finish()

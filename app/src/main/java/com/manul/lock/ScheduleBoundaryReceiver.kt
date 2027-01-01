@@ -39,11 +39,9 @@ class ScheduleBoundaryReceiver : BroadcastReceiver() {
                         intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
                     val locationModeChanged = intent.action == LocationManager.MODE_CHANGED_ACTION
                     val reRegisterGeofences = bootRefresh || locationModeChanged
-                    if (reRegisterGeofences) {
-                        app.securePreferences.edit()
-                            .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
-                            .apply()
-                    }
+                    // Re-registration (boot / location-mode change) is
+                    // UNKNOWN, not proof of exit: the proven zone
+                    // state is kept until verified evidence changes it.
                     refresh(
                         app,
                         reRegisterGeofences = reRegisterGeofences,

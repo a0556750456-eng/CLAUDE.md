@@ -12,7 +12,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
         val packageName = intent.data?.schemeSpecificPart ?: return
         if (packageName == context.packageName) return
 
-        val app = context.applicationContext as ManulApplication
+        val app = context.applicationContext as? ManulApplication ?: return
         val preferences = app.securePreferences
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (!dpm.isDeviceOwnerApp(context.packageName)) return

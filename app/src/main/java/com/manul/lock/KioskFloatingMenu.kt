@@ -294,8 +294,13 @@ internal fun KioskFloatingMenu(
     }
     val tileEnabled = remember(prefsRevision) {
         val runningMode = ManulHomeLauncher.currentMode(preferences)
+        // Pre-checked grants: a tile Android would refuse (missing
+        // installer/write-settings/owner grant) never appears in the
+        // shade as a dead button; kiosk settings warn about it instead.
+        val grants = readKioskTileGrants(context)
         kioskFloatingIcons.associate {
-            it.key to isKioskFloatingIconEnabled(preferences, runningMode, it.key)
+            it.key to (isKioskFloatingIconEnabled(preferences, runningMode, it.key) &&
+                !kioskTileHiddenInShade(kioskTileMissingGrant(it.key, grants)))
         }
     }
     // Settings/exit go through the password gate. Nothing runs on tap.
@@ -303,7 +308,7 @@ internal fun KioskFloatingMenu(
     // nothing to verify against and the shade refuses outright.
 fun exitKiosk() {
         try {
-            ManulHomeLauncher.exitAll(context, preferences)
+            ManulHomeLauncher.exitForeground(context, preferences)
         } catch (failure: SecurityException) {
             Toast.makeText(context, failure.localizedMessage ?: "Unable to exit kiosk.", Toast.LENGTH_LONG).show()
         } catch (failure: IllegalStateException) {
@@ -387,7 +392,13 @@ fun exitKiosk() {
             }
         }
 
-    LaunchedEffect(expanded) { onExpandedChanged(expanded) }
+    LaunchedEffect(expanded, pendingAction, masterSettingsChoice, powerChoice) {
+        // The quick-drawer host finishes when the shade closes; a
+        // pending password gate/choice is still open UI, not a close.
+        onExpandedChanged(
+            expanded || pendingAction != null || masterSettingsChoice || powerChoice,
+        )
+    }
     if (!overlayMode) {
         BackHandler(enabled = expanded) { expanded = false }
     }
@@ -1187,10 +1198,28 @@ private fun QuickSettingsShade(
                                     if (hebrew) "חסרה הרשאה. צא עם סיסמה > כל ההרשאות > שינוי הגדרות מערכת."
                                     else "Manul lacks Modify system settings, so Android blocks the hotspot. Exit with the master password > All permissions > Modify system settings, grant it and return.",
                                 )
-                                HotspotToggleResult.DENIED -> toast(
-                                    if (hebrew) "Android חסמה נקודה חמה. נרשם ביומן."
-                                    else "Android or the carrier blocked the hotspot after every attempt. Details were logged.",
-                                )
+                                HotspotToggleResult.DENIED -> {
+                                    // Android refused a programmatic
+                                    // toggle (API 36+ requires a system
+                                    // permission Manul cannot hold, or
+                                    // carrier/OEM provisioning). Not a
+                                    // dead button: outside Lock Task
+                                    // open the system hotspot settings
+                                    // so it can be switched there; inside
+                                    // the kiosk Settings stays closed and
+                                    // the exit path is named honestly.
+                                    if (QuickTileSupport.openTetherSettings(context)) {
+                                        toast(
+                                            if (hebrew) "Android לא מאפשרת להפעיל מכאן. פתחתי את הגדרות הנקודה החמה."
+                                            else "Android does not allow toggling it from here. Opened the system hotspot settings.",
+                                        )
+                                    } else {
+                                        toast(
+                                            if (hebrew) "Android חסמה נקודה חמה מכאן. צא עם סיסמת המנהל והפעל בהגדרות הטלפון. נרשם ביומן."
+                                            else "Android blocked the hotspot from here. Exit with the master password and switch it in phone Settings. Details were logged.",
+                                        )
+                                    }
+                                }
                             }
                             revision++
                         }

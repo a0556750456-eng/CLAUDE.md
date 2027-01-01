@@ -38,7 +38,11 @@ internal class KioskEdgeOverlay(
 
     fun refresh() {
         val target = ManulHomeLauncher.effectiveSingleKioskTarget(preferences)
-        val needed = ManulHomeLauncher.isSingleMode(preferences) && target.isNotBlank() && !drawerVisible
+        // Overlay additions only over a verified kiosk foreground:
+        // a mode flag without Manul really holding HOME must not
+        // leave edge strips on the outside launcher.
+        val needed = ManulHomeLauncher.isSingleMode(preferences) && target.isNotBlank() &&
+            !drawerVisible && ManulHomeLauncher.isDefaultHome(service)
         if (!needed) {
             removeStrips()
         } else if (strips.isEmpty()) {
@@ -59,7 +63,15 @@ internal class KioskEdgeOverlay(
     }
 
     private fun addStrip(top: Boolean) {
-        val thickness = (18 * service.resources.displayMetrics.density + 0.5f).toInt()
+        // An overlay strip swallows every touch inside it -- there is
+        // no pass-through to the app below once the window is the
+        // touch target -- so it must hug the extreme edge only.
+        // At 18dp it covered the locked app's own edge buttons
+        // (back/menu at the top and side) and they could not be
+        // pressed at all; 7dp still catches a deliberate edge swipe
+        // (finger centroid at the screen edge) while leaving app
+        // controls, which are inset further, fully tappable.
+        val thickness = (7 * service.resources.displayMetrics.density + 0.5f).toInt()
         val threshold = 48 * service.resources.displayMetrics.density
         val view = View(service)
         var startX = 0f

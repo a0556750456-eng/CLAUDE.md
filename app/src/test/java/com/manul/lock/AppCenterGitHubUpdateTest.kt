@@ -38,6 +38,48 @@ class AppCenterGitHubUpdateTest {
     }
 
     @Test
+    fun experimentAssetNameIsAcceptedForInAppUpdate() {
+        assertEquals(
+            "manul-experiment.apk",
+            GitHubUpdateManager.selectManulApkAssetName(
+                listOf("manul-experiment.apk", "manul-home-experiment.apk"),
+            ),
+        )
+        assertEquals(
+            "app-release.apk",
+            GitHubUpdateManager.selectManulApkAssetName(
+                listOf("manul-experiment.apk", "app-release.apk"),
+            ),
+        )
+        assertNull(GitHubUpdateManager.selectManulApkAssetName(listOf("manul-home-experiment.apk")))
+    }
+
+    @Test
+    fun experimentBuildsOrderByBuildNumberAndNeedManulAsset() {
+        assertTrue(
+            GitHubUpdateManager.compareReleaseVersions(
+                "1.4.7-experiment.1483", "1.4.7-experiment.1469",
+            ) > 0,
+        )
+        assertTrue(
+            GitHubUpdateManager.isNewerRelease("1.4.7-experiment.1483", "1.4.6", 2482),
+        )
+        assertFalse(
+            GitHubUpdateManager.isNewerRelease("1.4.7-experiment.1483", "1.4.7-experiment.1483", 2483),
+        )
+        // Release filter: home-only/installer releases have no
+        // installable Manul APK and must be skipped, not selected.
+        assertFalse(GitHubUpdateManager.hasManulApkAsset(listOf("manul-home-experiment.apk")))
+        assertFalse(GitHubUpdateManager.hasManulApkAsset(emptyList()))
+        assertTrue(GitHubUpdateManager.hasManulApkAsset(listOf("app-release.apk")))
+        assertTrue(
+            GitHubUpdateManager.hasManulApkAsset(
+                listOf("manul-home-experiment.apk", "manul-experiment.apk"),
+            ),
+        )
+    }
+
+    @Test
     fun testBuildsOrderByBuildNumberNotSemverPrefix() {
         // The 2259 loop: old 1.4.4-test.1259 outranked newer 1.3.9-test.1265.
         assertTrue(
@@ -49,5 +91,13 @@ class AppCenterGitHubUpdateTest {
         assertTrue(
             GitHubUpdateManager.isNewerRelease("1.4.4-test.1268", "1.4.3", 2259),
         )
+    }
+
+    @Test
+    fun cancelledOrFailedUpdateRestoresProtections() {
+        assertTrue(updateProtectionRestoreAction(android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED))
+        assertTrue(updateProtectionRestoreAction(android.content.pm.PackageInstaller.STATUS_FAILURE))
+        assertTrue(updateProtectionRestoreAction(android.content.pm.PackageInstaller.STATUS_SUCCESS))
+        assertFalse(updateProtectionRestoreAction(android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION))
     }
 }

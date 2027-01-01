@@ -43,8 +43,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
     }
 
     private fun restartBootServices(context: Context) {
-        val app = context.applicationContext as ManulApplication
+        val app = context.applicationContext as? ManulApplication ?: return
         val preferences = app.securePreferences
+        if (preferences.getBoolean("update_protections_lifted", false)) restoreUpdateProtections(context)
+        runCatching { scheduleSupabaseMaintenanceEnd(context, preferences) }
         try {
             ManulHomeLauncher.reconcile(context, preferences)
         } catch (error: SecurityException) {

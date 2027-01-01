@@ -407,7 +407,7 @@ internal fun DnsFilteringScreen(
                         val opened = listOf(
                             Intent("android.settings.PRIVATE_DNS_SETTINGS"),
                             Intent(Settings.ACTION_WIRELESS_SETTINGS),
-                            Intent(Settings.ACTION_SETTINGS),
+                            mainSettingsIntent(context),
                         ).any { intent ->
                             runCatching {
                                 context.startActivity(intent)
@@ -890,9 +890,24 @@ internal fun DnsFilteringScreen(
                         .commit(),
                 ) { "Could not snapshot the previous Always-on VPN." }
             }
-            devicePolicyManager.setAlwaysOnVpnPackage(adminComponent, context.packageName, false)
+            // Lockdown only in Strict, where the tunnel carries all
+            // traffic: there a tunnel drop must fail closed instead
+            // of leaking unfiltered. In split-DNS mode lockdown
+            // would block all non-tunnel traffic, so it stays off.
+            val desiredLockdown = ManulVpnLockSupport.desiredAlwaysOnLockdown(
+                alwaysOn = true,
+                strictNetFree = preferences.getBoolean(
+                    DnsFilterPolicy.PREF_STRICT_NETFREE, false,
+                ),
+            )
+            devicePolicyManager.setAlwaysOnVpnPackage(
+                adminComponent, context.packageName, desiredLockdown,
+            )
             check(
-                devicePolicyManager.getAlwaysOnVpnPackage(adminComponent) == context.packageName,
+                devicePolicyManager.getAlwaysOnVpnPackage(adminComponent) == context.packageName &&
+                    (!desiredLockdown || runCatching {
+                        devicePolicyManager.isAlwaysOnVpnLockdownEnabled(adminComponent)
+                    }.getOrDefault(false)),
             ) { "Android did not apply Always-on VPN." }
             if (!commitOrStatus(
                     preferences.edit().putBoolean(DnsFilterPolicy.PREF_ALWAYS_ON, true),
@@ -1102,15 +1117,51 @@ internal fun DnsFilteringScreen(
             ) {
             Text(if (hebrew) "סינון" else "Filtering", style = MaterialTheme.typography.headlineSmall)
             Text(
-                if (hebrew) "בחר דרך אחת: סינון רגיל או DNS פרטי. הפעלת אחד מכבה את השני."
-                else "Pick one: regular filtering or Private DNS. Turning one on turns the other off.",
+                if (hebrew) "סינון רגיל או DNS פרטי — אחד מכבה את השני."
+                else "Regular filtering or Private DNS — one turns the other off.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            DnsSwitchRow(
-                if (hebrew) "סינון רגיל (VPN מקומי)" else "Regular filtering (local VPN)",
-                masterEnabled,
-                onCheckedChange = ::toggleMaster,
-            )
+            // Fixed order, top of screen: master, then Always-on and
+            // Strict immediately below it (never buried in a tab).
+            DNS_TOP_SWITCH_ORDER.forEach { switchKey ->
+                when (switchKey) {
+                    "master" -> DnsSwitchRow(
+                        if (hebrew) "סינון רגיל (VPN מקומי)" else "Regular filtering (local VPN)",
+                        masterEnabled,
+                        onCheckedChange = ::toggleMaster,
+                    )
+                    "always_on" -> {
+                        DnsSwitchRow(
+                            if (hebrew) "VPN פעיל תמיד (Always-on)" else "Always-on VPN",
+                            alwaysOn,
+                        ) { enabled ->
+                            // Off is always allowed, even without Device Owner.
+                            if (enabled && requestVpnPermission("always")) return@DnsSwitchRow
+                            applyAlwaysOn(enabled)
+                        }
+                        Text(
+                            if (hebrew) "הסינון נשאר דלוק תמיד." else "Filtering stays on.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    "strict" -> {
+                        DnsSwitchRow(
+                            if (hebrew) "Strict: NetFree בלבד" else "Strict: NetFree only",
+                            strictNetFree,
+                        ) { enabled ->
+                            if (enabled && requestVpnPermission("strict")) return@DnsSwitchRow
+                            applyStrict(enabled)
+                        }
+                        Text(
+                            if (hebrew) "רק NetFree. בלי NetFree — כמעט הכול חסום."
+                            else "NetFree only. Without it, almost everything is blocked.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             // Real tunnel state, not the switch position.
             Text(
                 when (vpnStatus.state) {
@@ -1142,8 +1193,8 @@ internal fun DnsFilteringScreen(
             )
             if (!masterEnabled && (strictNetFree || alwaysOn || blockHotspot)) {
                 Text(
-                    if (hebrew) "המתג הראשי כבוי: קטגוריות, רשימה שחורה ומילות מפתח אינן חלות. המנהרה נשארת פעילה רק בגלל Strict / Always-on / חסימת נקודה חמה, והחסימות שלהם עדיין חלות."
-                    else "Master is off: categories, blacklist and keywords do not apply. The tunnel stays up only for Strict / Always-on / hotspot guard, and their blocking still applies.",
+                    if (hebrew) "הראשי כבוי — המנהרה פועלת רק בגלל המתגים שלמעלה."
+                    else "Master off — tunnel runs only for the switches above.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -1634,17 +1685,6 @@ internal fun DnsFilteringScreen(
                     if (hebrew) "הגנות נוספות" else "Extra protections",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                DnsSwitchRow(
-                    if (hebrew) "Strict: NetFree בלבד" else "Strict: NetFree only",
-                    strictNetFree,
-                ) { enabled ->
-                    if (enabled && requestVpnPermission("strict")) return@DnsSwitchRow
-                    applyStrict(enabled)
-                }
-                Text(
-                    if (hebrew) "רק NetFree. בלי NetFree — כמעט הכול חסום." else "NetFree only. Without NetFree, almost everything is blocked.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
                 if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
                     Text(
                         if (hebrew) "שיוך DNS לאפליקציות זמין מ-Android 10; VPN מקומי נתמך גם בגרסאות קודמות." else
@@ -1733,14 +1773,6 @@ internal fun DnsFilteringScreen(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                DnsSwitchRow(
-                    if (hebrew) "VPN פעיל תמיד (Always-on)" else "Always-on VPN",
-                    alwaysOn,
-                ) { enabled ->
-                    // Off is always allowed, even without Device Owner.
-                    if (enabled && requestVpnPermission("always")) return@DnsSwitchRow
-                    applyAlwaysOn(enabled)
-                }
             } else {
                 Text(
                     if (hebrew) "לכל אפליקציה: מסונן / פתוח / חסום. חסום מדליק את הסינון הרגיל."
@@ -1811,6 +1843,9 @@ internal fun DnsFilteringScreen(
     }
     }
 }
+
+/** Top-of-screen switch order: master, Always-on, Strict. */
+internal val DNS_TOP_SWITCH_ORDER = listOf("master", "always_on", "strict")
 
 @Composable
 private fun DnsSwitchRow(title: String, checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {

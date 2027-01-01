@@ -30,12 +30,12 @@ object WirelessAdbGuide {
             listOf(
                 Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"),
                 Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
-                Intent(Settings.ACTION_SETTINGS),
+                mainSettingsIntent(context),
             )
         } else {
             listOf(
                 Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
-                Intent(Settings.ACTION_SETTINGS),
+                mainSettingsIntent(context),
             )
         }
         for (intent in intents) {

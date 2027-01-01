@@ -194,6 +194,10 @@ class AccessibilityWatchdogService : Service() {
     override fun onDestroy() {
         mutableRunning.value = false
         if (registered) {
+            // Clear the flag first: a listener/observer callback
+            // racing destroy must not schedule work on a dead service.
+            registered = false
+            checkScheduled = false
             preferences.unregisterOnSharedPreferenceChangeListener(listener)
             contentResolver.unregisterContentObserver(observer)
         }

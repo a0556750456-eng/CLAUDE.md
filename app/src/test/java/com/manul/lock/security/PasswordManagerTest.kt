@@ -92,17 +92,68 @@ class PasswordManagerTest {
 
     @Test fun repeatedFailuresLockAttemptsWithBackoffAndSuccessResets() {
         var now = 1_000_000L
-        val timed = PasswordManager(store) { now }
+        var elapsed = 500_000L
+        val timed = PasswordManager(store, { now }, { elapsed })
         timed.setMasterPassword("secret", "secret")
         repeat(5) { assertFalse(timed.verifyMasterPassword("wrong")) }
         assertTrue(timed.masterLockRemainingMillis() > 0L)
         assertFalse(timed.verifyMasterPassword("secret"))
-        now += 31_000L
+        elapsed += 31_000L
         assertEquals(0L, timed.masterLockRemainingMillis())
         assertTrue(timed.verifyMasterPassword("secret"))
         repeat(4) { assertFalse(timed.verifyMasterPassword("wrong")) }
         assertEquals(0L, timed.masterLockRemainingMillis())
         assertTrue(timed.verifyMasterPassword("secret"))
+    }
+
+    @Test fun wallClockJumpDoesNotEndLockout() {
+        var now = 1_000_000L
+        var elapsed = 500_000L
+        val timed = PasswordManager(store, { now }, { elapsed })
+        timed.setMasterPassword("secret", "secret")
+        repeat(5) { assertFalse(timed.verifyMasterPassword("wrong")) }
+        // Attacker advances the phone clock by a day: still locked,
+        // because only monotonic elapsed time counts.
+        now += 24 * 60 * 60_000L
+        assertTrue(timed.masterLockRemainingMillis() > 0L)
+        assertFalse(timed.verifyMasterPassword("secret"))
+        // Moving it backwards must not stretch the lock either.
+        now -= 48 * 60 * 60_000L
+        assertTrue(timed.masterLockRemainingMillis() in 1L..30_000L)
+        elapsed += 31_000L
+        assertEquals(0L, timed.masterLockRemainingMillis())
+        assertTrue(timed.verifyMasterPassword("secret"))
+    }
+
+    @Test fun rebootReanchorsFullLockoutInsteadOfClearingIt() {
+        var now = 1_000_000L
+        var elapsed = 900_000L
+        val timed = PasswordManager(store, { now }, { elapsed })
+        timed.setMasterPassword("secret", "secret")
+        repeat(5) { assertFalse(timed.verifyMasterPassword("wrong")) }
+        // Reboot: elapsedRealtime restarts near zero and the wall clock
+        // may also have been moved. The lock restarts in full.
+        elapsed = 10_000L
+        now += 24 * 60 * 60_000L
+        assertEquals(30_000L, timed.masterLockRemainingMillis())
+        assertFalse(timed.verifyMasterPassword("secret"))
+        elapsed += 31_000L
+        assertEquals(0L, timed.masterLockRemainingMillis())
+        assertTrue(timed.verifyMasterPassword("secret"))
+    }
+
+    @Test fun legacyWallClockLockMigratesToMonotonicAnchor() {
+        var now = 1_000_000L
+        var elapsed = 500_000L
+        val timed = PasswordManager(store, { now }, { elapsed })
+        timed.setMasterPassword("secret", "secret")
+        // Simulate a lock written by an older build: wall deadline only.
+        store.values["master_locked_until"] = (now + 30_000L).toString()
+        assertEquals(30_000L, timed.masterLockRemainingMillis())
+        now += 24 * 60 * 60_000L
+        assertTrue(timed.masterLockRemainingMillis() > 0L)
+        elapsed += 31_000L
+        assertEquals(0L, timed.masterLockRemainingMillis())
     }
 
     @Test fun removingKioskPinLeavesMasterPasswordIntact() {

@@ -278,11 +278,13 @@ internal fun ManulHomeScreen(
                 )
             },
     ) {
-        HomeWallpaper(preferences)
+        // In multi-app launcher mode the Poco layer draws our wallpaper
+        // itself (or steps aside for the phone wallpaper in system mode).
+        if (mode != "multi_home") HomeWallpaper(preferences)
         val url = openUrl
         Box(
             Modifier.fillMaxSize()
-                .padding(top = if (mode == "single" && url == null) 0.dp else 42.dp),
+                .padding(top = if ((mode == "single" && url == null) || mode == "multi_home") 0.dp else 42.dp),
         ) {
         when {
             url != null -> LockedWebTile(
@@ -297,10 +299,20 @@ internal fun ManulHomeScreen(
                 suppressRelaunch = floatingExpanded,
                 websiteMode = singleTarget.isBlank() && validLockedUrl(singleUrl),
             )
-            mode == "multi_home" -> MultiHome(
-                preferences, hebrew, androidTv, strings, { radioPanel = it }, { floatingExpandRequest++ },
+            mode == "multi_home" -> PocoFullLauncher(
+                preferences = preferences,
+                hebrew = hebrew,
+                androidTv = androidTv,
+                strings = strings,
+                onShade = { floatingExpandRequest++ },
                 onSettingsRequest = { settingsRequest++ },
-            ) { openUrl = it }
+                onOpenUrl = { openUrl = it },
+                // Kiosk surface, not the regular Home: approved apps
+                // only everywhere, layout/settings locked. Rendering
+                // the unrestricted regular launcher here was the
+                // stacking the user saw.
+                multiKiosk = true,
+            )
             else -> ConsoleHome(
                 preferences,
                 hebrew,
@@ -321,9 +333,13 @@ internal fun ManulHomeScreen(
                 color = ManulPalette.text,
             )
         }
-        Box(
+        // No extra edge strip in multi kiosk: Poco's own side panel
+        // owns both edges there, and this strip sat on top of it.
+        if (mode != "multi_home") Box(
                 Modifier.align(if (layoutDirection == LayoutDirection.Rtl) Alignment.CenterEnd else Alignment.CenterStart)
-                    .width(18.dp).fillMaxHeight()
+                    // Single-app kiosk: hug the extreme edge so the
+                    // locked app's own edge buttons stay tappable.
+                    .width(if (mode == "single") 7.dp else 18.dp).fillMaxHeight()
                     .pointerInput(homeSettingsRevision) {
                         var drag = 0f
                         detectHorizontalDragGestures(
@@ -336,8 +352,9 @@ internal fun ManulHomeScreen(
                         )
                     },
         )
-        Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
+        if (mode != "multi_home") Box(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .height(if (mode == "single") 7.dp else 14.dp)
                 .pointerInput(homeSettingsRevision) {
                     var drag = 0f
                     detectVerticalDragGestures(
@@ -357,7 +374,7 @@ internal fun ManulHomeScreen(
         // password-gated: master chooses kiosk or main settings and may
         // exit; kiosk PIN reaches only restricted kiosk settings, never
         // main settings or exit.
-        ManulStatusIndicators(
+        if (mode != "multi_home") ManulStatusIndicators(
             hebrew = hebrew,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
         )
@@ -861,7 +878,8 @@ private fun MultiHome(
                 value = query,
                 onValueChange = { query = it },
                 label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                    .launcherSearchAutoFocus(),
                 singleLine = true,
             )
         }
@@ -1364,11 +1382,29 @@ private fun ConsoleHome(
     }
     var consoleSettingsRevision by remember { mutableIntStateOf(0) }
     DisposableEffect(preferences) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            consoleSettingsRevision++
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            // Selection/last-launched writes must not reload the whole
+            // catalog; every other change (hide/block/schedule/pin)
+            // must, or the frozen list keeps showing a hidden app.
+            if (key != "stage9_console_selected_package" &&
+                key != LAST_LAUNCHED_PACKAGE
+            ) {
+                consoleSettingsRevision++
+            }
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    // Returning to the console (from an app or from Manul settings
+    // where an app was just hidden) reloads the catalog too: hiding
+    // may not touch these preferences at all.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) consoleSettingsRevision++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     // Same All/Games/None assignments as the console in Settings
     // (launcherAppAssignments): "none" is hidden from both menus and the
@@ -1391,7 +1427,9 @@ private fun ConsoleHome(
         scheduledLauncherApps
             ?: preferences.getStringSet(CONSOLE_PINNED, emptySet()).orEmpty()
     }
-    val allApps by androidx.compose.runtime.produceState(initialValue = emptyList<LauncherApp>(), context) {
+    val allApps by androidx.compose.runtime.produceState(
+        initialValue = emptyList<LauncherApp>(), context, consoleSettingsRevision,
+    ) {
         value = withContext(Dispatchers.IO) { launcherApps(context) }
     }
     val apps = allApps.filter { app ->
@@ -1410,14 +1448,21 @@ private fun ConsoleHome(
             } &&
             (query.isBlank() || app.label.contains(query, ignoreCase = true) || app.packageName.contains(query, ignoreCase = true))
     }
-    LaunchedEffect(allApps, apps, selectedPackage) {
+    LaunchedEffect(allApps, apps, selectedPackage, query) {
         // Do not touch the saved console selection while the app list is
         // still loading: the empty initial list used to reset it to the
         // first app on every entry, so the console always opened on the
         // same app. The console selection is its own key and is never
         // written by single-app or minimal-launcher use.
-        if (allApps.isNotEmpty() && apps.isNotEmpty() &&
-            apps.none { it.packageName == selectedPackage }
+        // Searching (or switching All/Games, or the selected app being
+        // temporarily hidden) must not overwrite the saved selection
+        // either: the row merely falls back to the first visible app
+        // for display. Only a selection that is gone for good
+        // (uninstalled / never set) is replaced, and never mid-search.
+        val selectionGone = selectedPackage == null ||
+            allApps.none { it.packageName == selectedPackage }
+        if (allApps.isNotEmpty() && apps.isNotEmpty() && query.isBlank() &&
+            selectionGone
         ) {
             selectConsoleApp(apps.first().packageName)
         }
@@ -1508,7 +1553,7 @@ private fun ConsoleHome(
                 value = query,
                 onValueChange = { query = it },
                 label = { Text(if (hebrew) "חיפוש אפליקציה" else "Search apps") },
-                modifier = Modifier.fillMaxWidth().stageNineFocusRing(),
+                modifier = Modifier.fillMaxWidth().stageNineFocusRing(), // drawer: no auto keyboard
                 singleLine = true,
             )
         }

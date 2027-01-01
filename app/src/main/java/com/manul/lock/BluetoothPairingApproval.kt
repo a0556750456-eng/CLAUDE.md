@@ -547,12 +547,21 @@ internal object BluetoothPairingApprovalCenter {
             as? DevicePolicyManager ?: return
         runCatching {
             val admin = manulAdminComponent(context)
-            dpm.setLockTaskPackages(admin, snapshot.first.toTypedArray())
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                dpm.setLockTaskFeatures(admin, snapshot.second)
-            }
             val preferences =
                 (context.applicationContext as? ManulApplication)?.securePreferences
+            if (preferences != null) {
+                // The foreground layer may have changed during pairing
+                // (schedule/manual switch): reconcile derives the Lock
+                // Task allowlist/features from the current layer
+                // instead of restoring a stale pre-pairing snapshot
+                // over it.
+                ManulHomeLauncher.reconcile(context, preferences)
+            } else {
+                dpm.setLockTaskPackages(admin, snapshot.first.toTypedArray())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    dpm.setLockTaskFeatures(admin, snapshot.second)
+                }
+            }
             if (preferences != null) {
                 LauncherSettingsProfile.applyStatusBar(
                     context, preferences, launcherActive(context),

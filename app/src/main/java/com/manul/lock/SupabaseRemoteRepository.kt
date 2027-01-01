@@ -102,13 +102,17 @@ internal fun isSupabaseAccessTokenExpiring(
 }
 
 internal fun isSupabaseSessionExpiredError(statusCode: Int, detail: String): Boolean {
+    // A bare 401 is not proof the session expired: RLS, a wrong
+    // apikey or a permission denial also return 401, and treating
+    // those as expiry cleared a still-valid session. Only an
+    // explicit JWT/PostgREST auth error counts.
+    if (statusCode != 401 && statusCode != 403) return false
     val text = detail.lowercase()
-    return statusCode == 401 ||
+    return "pgrst303" in text ||
         "jwt expired" in text ||
         "token is expired" in text ||
         "invalid jwt" in text ||
-        "invalid token" in text ||
-        "pgrst303" in text
+        "invalid token" in text
 }
 
 internal fun isSupabaseRefreshTokenRejected(statusCode: Int, detail: String): Boolean {
@@ -230,7 +234,7 @@ internal class SupabaseRemoteRepository(
         clearSession()
         preferences.edit()
             .remove(KEY_PENDING_MANAGER_NOTIFICATION_REQUEST_ID)
-            .remove(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID).apply()
+            .remove(KEY_PENDING_MANAGER_NOTIFICATION_DEVICE_ID).commit()
     }
 
     /**
@@ -292,12 +296,14 @@ internal class SupabaseRemoteRepository(
         }.getOrNull()
 
     private fun clearSession() {
+        // Synchronous commit: an async apply lost to process death
+        // would resurrect a signed-out session on next start.
         preferences.edit()
             .remove(KEY_ACCESS_TOKEN)
             .remove(KEY_REFRESH_TOKEN)
             .remove(KEY_USER_ID)
             .remove(KEY_EXPIRES_AT)
-            .apply()
+            .commit()
     }
 
     suspend fun registerDevice(
@@ -995,7 +1001,14 @@ internal class SupabaseRemoteRepository(
             ?: result.optLong("expires_in", 0L).takeIf { it > 0L }
                 ?.let { System.currentTimeMillis() / 1000L + it }
         if (expiresAt != null) editor.putLong(KEY_EXPIRES_AT, expiresAt)
-        editor.apply()
+        // Synchronous commit, never apply: Supabase rotates the
+        // refresh token on every refresh, so the old token is already
+        // dead server-side. An async apply lost to process death
+        // would strand the device with that dead token and force a
+        // fresh sign-in. Fail loudly if the durable write fails.
+        check(editor.commit()) {
+            "שמירת ההתחברות במכשיר נכשלה. יש להתחבר מחדש."
+        }
     }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")

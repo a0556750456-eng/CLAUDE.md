@@ -677,7 +677,7 @@ internal class FullTrafficEngine(
                 )
                 val dnsDomain = DnsFilterPolicy.parseQuestion(payload, payload.size)?.domain
                 if (appMode(packages) == DnsAppMode.BLOCKED &&
-                    (dnsDomain == null || !DnsFilterPolicy.isPermanentAllowed(dnsDomain))
+                    (dnsDomain == null || !DnsFilterPolicy.isPermanentAllowed(dnsDomain, packages))
                 ) {
                     logBlocked(packages, dnsDomain, decide(packages, dnsDomain))
                     return@launch
@@ -723,7 +723,7 @@ internal class FullTrafficEngine(
             val mode = flow.mode
             when {
                 mode == DnsAppMode.BLOCKED &&
-                    (domain == null || !DnsFilterPolicy.isPermanentAllowed(domain)) -> {
+                    (domain == null || !DnsFilterPolicy.isPermanentAllowed(domain, flow.packages)) -> {
                     logBlocked(flow.packages, domain, decide(flow.packages, domain))
                     TrafficPacketCodec.buildIcmpPortUnreachable(parsed)?.let(writePacket)
                     flow.close()
@@ -752,7 +752,7 @@ internal class FullTrafficEngine(
                         }
                         strictBypassBlocking && udp.destinationPort == QUIC_PORT &&
                             mode == DnsAppMode.FILTERED &&
-                            (domain == null || !DnsFilterPolicy.isPermanentAllowed(domain)) -> {
+                            (domain == null || !DnsFilterPolicy.isPermanentAllowed(domain, flow.packages)) -> {
                             // Strict only: refuse QUIC so the app falls
                             // back to TCP, where the SNI domain check
                             // applies. ICMP port-unreachable makes the

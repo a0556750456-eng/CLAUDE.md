@@ -2,7 +2,7 @@ name: Android release build
 
 on:
   push:
-    branches: [main, 'test/**']
+    branches: [main, 'test/**', 'experiment/poco-f8-full-launcher']
   pull_request:
   workflow_dispatch:
 
@@ -15,6 +15,7 @@ jobs:
     outputs:
       persistent-signing: ${{ steps.signing.outputs.persistent-signing }}
       test-version: ${{ steps.build-version.outputs.test-version }}
+      home-version: ${{ steps.build-version.outputs.home-version }}
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -80,8 +81,12 @@ jobs:
         run: |
           set -euo pipefail
           version_code=$((1000 + GITHUB_RUN_NUMBER))
-          gradle_args=(-PmanulVersionCode="$version_code")
-          if [[ "$GITHUB_REF" == refs/heads/test/* ]]; then
+          gradle_args=(-PmanulVersionCode="$version_code" -PmanulHomeVersionCode="$version_code")
+          if [[ "$GITHUB_REF" == refs/heads/test/* || "$GITHUB_REF" == "refs/heads/experiment/poco-f8-full-launcher" ]]; then
+            channel="test"
+            if [[ "$GITHUB_REF" == "refs/heads/experiment/poco-f8-full-launcher" ]]; then
+              channel="experiment"
+            fi
             base_version="$(python3 - <<'PY'
           import re
           from pathlib import Path
@@ -92,54 +97,77 @@ jobs:
           print(match.group(1))
           PY
           )"
-            test_version="$(python3 - "$base_version" "$GITHUB_RUN_NUMBER" <<'PY'
+            test_version="$(python3 - "$base_version" "$GITHUB_RUN_NUMBER" "$channel" <<'PY'
           import sys
           major, minor, patch = map(int, sys.argv[1].split("."))
-          print(f"{major}.{minor}.{patch + 1}-test.{sys.argv[2]}")
+          print(f"{major}.{minor}.{patch + 1}-{sys.argv[3]}.{sys.argv[2]}")
           PY
           )"
-            gradle_args+=(-PmanulVersionName="$test_version")
+            home_version="1.0.0-$channel.$GITHUB_RUN_NUMBER"
+            gradle_args+=(-PmanulVersionName="$test_version" -PmanulHomeVersionName="$home_version")
             echo "test-version=$test_version" >> "$GITHUB_OUTPUT"
-            echo "Building prerelease version $test_version"
+            echo "home-version=$home_version" >> "$GITHUB_OUTPUT"
+            echo "Building prerelease versions Manul $test_version and Manul Home $home_version"
+          else
+            gradle_args+=(-PmanulHomeVersionName="1.0.0")
+            echo "home-version=1.0.0" >> "$GITHUB_OUTPUT"
           fi
           # Test/PR builds retain the remote-management UI. Stable main builds hide it.
-          if [[ "$GITHUB_REF" == refs/heads/test/* || "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/test/* || "$GITHUB_REF" == "refs/heads/experiment/poco-f8-full-launcher" || "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             gradle_args+=(-PmanulRemoteManagementUiEnabled=true)
           else
             gradle_args+=(-PmanulRemoteManagementUiEnabled=false)
           fi
-          ./gradlew --no-daemon testDebugUnitTest assembleRelease "${gradle_args[@]}"
-      - name: Verify and stage signed APK
+          ./gradlew --no-daemon :app:testDebugUnitTest :home:testDebugUnitTest :app:assembleRelease :home:assembleRelease "${gradle_args[@]}"
+      - name: Verify and stage signed APKs
         shell: bash
         run: |
           set -euo pipefail
           apk="app/build/outputs/apk/release/app-release.apk"
+          home_apk="home/build/outputs/apk/release/home-release.apk"
           if [[ ! -s "$apk" ]]; then
-            echo "Signed release APK was not produced." >&2
+            echo "Signed Manul release APK was not produced." >&2
             exit 1
           fi
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          if [[ ! -s "$home_apk" ]]; then
+            echo "Signed Manul Home release APK was not produced." >&2
+            exit 1
+          fi
           apk_size="$(stat -c '%s' "$apk")"
+          home_apk_size="$(stat -c '%s' "$home_apk")"
           if (( apk_size < 3000000 )); then
-            echo "Release APK is unexpectedly small (${apk_size} bytes; expected at least 3 MB)." >&2
+            echo "Manul release APK is unexpectedly small (${apk_size} bytes; expected at least 3 MB)." >&2
+            exit 1
+          fi
+          if (( home_apk_size < 1000000 )); then
+            echo "Manul Home release APK is unexpectedly small (${home_apk_size} bytes; expected at least 1 MB)." >&2
             exit 1
           fi
           mkdir -p builds
           cp "$apk" builds/app-release.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose builds/app-release.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --min-sdk-version 23 builds/app-release.apk | tee "$RUNNER_TEMP/apksigner.log"
-          grep -Fq 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner.log"
-          grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apksigner.log"
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -v 4 builds/app-release.apk
-          python3 .github/scripts/verify-apk-resources.py builds/app-release.apk
-          openssl dgst -sha256 -binary "$apk" | base64 -w0 | tr '+/' '-_' | tr -d '=' > builds/app-release.apk.sha256
-          printf 'Verified signed APK: %s bytes\n' "$apk_size"
+          cp "$apk" builds/manul-experiment.apk
+          cp "$home_apk" builds/manul-home-experiment.apk
+          for staged_apk in builds/app-release.apk builds/manul-experiment.apk builds/manul-home-experiment.apk; do
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$staged_apk"
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --min-sdk-version 23 "$staged_apk" | tee "$RUNNER_TEMP/apksigner.log"
+            grep -Fq 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner.log"
+            grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apksigner.log"
+            "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -v 4 "$staged_apk"
+            python3 .github/scripts/verify-apk-resources.py "$staged_apk"
+            openssl dgst -sha256 -binary "$staged_apk" | base64 -w0 | tr '+/' '-_' | tr -d '=' > "$staged_apk.sha256"
+          done
+          printf 'Verified signed Manul APK: %s bytes\n' "$apk_size"
+          printf 'Verified signed Manul Home APK: %s bytes\n' "$home_apk_size"
       - uses: actions/upload-artifact@v4
         with:
           name: app-release-signed
           path: |
             builds/app-release.apk
             builds/app-release.apk.sha256
+            builds/manul-experiment.apk
+            builds/manul-experiment.apk.sha256
+            builds/manul-home-experiment.apk
+            builds/manul-home-experiment.apk.sha256
           if-no-files-found: error
 
   verify-emulator:
@@ -232,7 +260,7 @@ jobs:
             --notes "Manul $tag (versionCode $APP_VERSION_CODE). API 30/33 emulator checks verify installation and startup, not Device Owner behavior; real-device verification remains required. Includes app-release.apk.sha256."
 
   publish-prerelease:
-    if: startsWith(github.ref, 'refs/heads/test/') && github.event_name == 'push'
+    if: (startsWith(github.ref, 'refs/heads/test/') || github.ref == 'refs/heads/experiment/poco-f8-full-launcher') && github.event_name == 'push'
     needs: [assemble-release, verify-emulator]
     runs-on: ubuntu-latest
     permissions:
@@ -242,8 +270,9 @@ jobs:
         env:
           PERSISTENT_SIGNING: ${{ needs.assemble-release.outputs.persistent-signing }}
           TEST_VERSION: ${{ needs.assemble-release.outputs.test-version }}
+          HOME_VERSION: ${{ needs.assemble-release.outputs.home-version }}
         run: |
-          if [[ "$PERSISTENT_SIGNING" != "true" || -z "$TEST_VERSION" ]]; then
+          if [[ "$PERSISTENT_SIGNING" != "true" || -z "$TEST_VERSION" || -z "$HOME_VERSION" ]]; then
             echo "Test publishing requires persistent Manul signing and a generated test version." >&2
             exit 1
           fi
@@ -256,6 +285,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TEST_VERSION: ${{ needs.assemble-release.outputs.test-version }}
+          HOME_VERSION: ${{ needs.assemble-release.outputs.home-version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -265,9 +295,18 @@ jobs:
             exit 1
           fi
           git push origin "$GITHUB_SHA:refs/tags/$tag"
-          gh release create "$tag" release/app-release.apk release/app-release.apk.sha256 \
+          version_code=$((1000 + GITHUB_RUN_NUMBER))
+          assets=(release/app-release.apk release/app-release.apk.sha256)
+          title="Manul $tag (בדיקה)"
+          notes="גרסת בדיקה אוטומטית מענף $GITHUB_REF_NAME. Manul $TEST_VERSION, versionCode $version_code. Includes app-release.apk.sha256."
+          if [[ "$GITHUB_REF" == "refs/heads/experiment/poco-f8-full-launcher" ]]; then
+            assets=(release/manul-experiment.apk release/manul-experiment.apk.sha256 release/manul-home-experiment.apk release/manul-home-experiment.apk.sha256)
+            title="Manul $tag + מסך הבית של מנעול (ניסיון)"
+            notes="גרסת ניסיון בלבד מענף $GITHUB_REF_NAME. לא Latest, לא מיזוג ל-main ולא חנות. מנעול $TEST_VERSION (com.manul.lock), מסך הבית של מנעול $HOME_VERSION (com.manul.home), versionCode $version_code לשניהם, אותו מפתח חתימה וחבילות נפרדות. התקנה: קודם manul-experiment.apk, אחר כך manul-home-experiment.apk. אחרי ההתקנה לקבוע את מסך הבית של מנעול כמסך הבית בהגדרות הטלפון או דרך מנעול. לבדוק פתיחה, מגירה, חיפוש, תיקיות, וידג׳טים, גרירה, חזרה לאותו מקום אחרי חסימה ושחרור, והגדרות מסך הבית."
+          fi
+          gh release create "$tag" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --prerelease \
-            --title "Manul $tag (בדיקה)" \
-            --notes "גרסת בדיקה אוטומטית מענף $GITHUB_REF_NAME. versionCode is generated per workflow run. Includes app-release.apk.sha256."
+            --title "$title" \
+            --notes "$notes"

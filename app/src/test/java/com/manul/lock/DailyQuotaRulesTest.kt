@@ -45,11 +45,34 @@ class DailyQuotaRulesTest {
         assertEquals(setOf(1L), result.usedMillis.keys)
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun rejectsOutOfOrderEvents() {
-        resolveDailyQuotas(
-            listOf(rule), start, start.plusSeconds(120), end, emptyMap(), true,
-            listOf(QuotaUsageEvent.Screen(start.plusSeconds(100), false), QuotaUsageEvent.Screen(start.plusSeconds(20), true)),
+    @Test
+    fun outOfOrderAndMalformedEventsDoNotKillQuotas() {
+        val result = resolveDailyQuotas(
+            listOf(rule), start, start.plusSeconds(120), end, mapOf("a1" to "a", "" to "x"), true,
+            listOf(
+                QuotaUsageEvent.Screen(start.plusSeconds(100), false),
+                QuotaUsageEvent.Screen(start.plusSeconds(20), true),
+                QuotaUsageEvent.Resumed(start.plusSeconds(30), "", "a"),
+                QuotaUsageEvent.Paused(start.plusSeconds(40), ""),
+                QuotaUsageEvent.Screen(end.plusSeconds(60), true),
+            ),
         )
+        // Screen off only from +100s; a was foreground until then.
+        assertEquals(100_000L, result.usedMillis[1])
+    }
+
+    @Test
+    fun oneMalformedQuotaDoesNotDisableTheOthers() {
+        val badAllowance = DailyQuotaRule(2, enabled = true, packages = setOf("a"), allowanceMillis = 0)
+        val badPackages = DailyQuotaRule(3, enabled = true, packages = setOf("", " "), allowanceMillis = 60_000)
+        val duplicate = rule.copy(allowanceMillis = 1)
+        val result = resolveDailyQuotas(
+            listOf(badAllowance, rule, badPackages, duplicate),
+            start, start.plusSeconds(45 * 60L), end, mapOf("a1" to "a"), true, emptyList(),
+        )
+        assertEquals(setOf(2L, 3L), result.invalidRuleIds)
+        // The valid quota still blocks at its limit.
+        assertEquals(setOf("a", "b"), result.blockedPackages)
+        assertEquals(setOf(1L), result.usedMillis.keys)
     }
 }

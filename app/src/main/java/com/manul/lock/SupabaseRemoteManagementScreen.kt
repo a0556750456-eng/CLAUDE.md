@@ -1602,16 +1602,96 @@ internal fun SupabaseRemoteManagementScreen(
                 )
             }
             RemoteCollapsibleCard(
-                title = if (hebrew) "אישור מנהל ראשי — מושהה זמנית" else "Root Admin approval — temporarily paused",
+                title = if (hebrew) {
+                    "אישור מנהל ראשי" +
+                        if (isRootAdmin && pendingManagerRequests.length() > 0) {
+                            " · ${pendingManagerRequests.length()} ממתינות"
+                        } else ""
+                } else {
+                    "Root Admin approval" +
+                        if (isRootAdmin && pendingManagerRequests.length() > 0) {
+                            " · ${pendingManagerRequests.length()} pending"
+                        } else ""
+                },
                 hebrew = hebrew,
                 stateKey = "root-admin-approval",
+                initiallyExpanded = isRootAdmin && pendingManagerRequests.length() > 0,
             ) {
-                Text(
-                    if (hebrew) "לצורך בדיקות, שלב האישור של המנהל הראשי הושהה. בקשת צימוד תישלח ישירות למכשיר היעד, ורק בעל המכשיר יוכל לאשר או לדחות אותה. ללא אישור מקומי לא תינתן גישה."
-                    else "For testing, the Root Admin approval step is paused. Pairing requests go directly to the target device, and only its owner can approve or reject. No access is granted without local approval.",
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Column(
+                    Modifier.padding(horizontal = 14.dp).padding(bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (hebrew) {
+                            "במכשיר שבחר לאפשר מנהל ראשי, מנהל חדש צריך קודם אישור מנהל ראשי, " +
+                                "ורק אחר כך נשלח צימוד שבעל המכשיר מאשר במכשיר עצמו. " +
+                                "במכשיר שלא אפשר, הצימוד הולך ישר לבעל המכשיר."
+                        } else {
+                            "On a device that allowed Root Admin access, a new manager first needs " +
+                                "Root Admin approval; pairing is then still approved by the device " +
+                                "owner on the device. Opted-out devices pair directly with the owner."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!isRootAdmin) {
+                        Text(
+                            if (hebrew) "החשבון הזה אינו המנהל הראשי, ולכן בקשות ממתינות לא מוצגות כאן."
+                            else "This account is not the Root Admin, so pending requests are not shown here.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else if (pendingManagerRequests.length() == 0) {
+                        Text(
+                            if (hebrew) "אין בקשות מנהל ממתינות לאישור מנהל ראשי."
+                            else "No manager requests are waiting for Root Admin approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        for (index in 0 until pendingManagerRequests.length()) {
+                            val request = pendingManagerRequests.optJSONObject(index) ?: continue
+                            val requestId = request.optString("id")
+                            if (requestId.isBlank()) continue
+                            val requesterName = request.optString("requester_name")
+                                .ifBlank { if (hebrew) "מנהל" else "Manager" }
+                            Text(
+                                if (hebrew) "$requesterName מבקש לנהל מכשיר שהתיר מנהל ראשי."
+                                else "$requesterName asks to manage a device that allowed Root Admin.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(enabled = !busy, onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            repository.decideManagerAccessRequest(requestId, true)
+                                            pendingManagerRequests =
+                                                repository.pendingManagerRequests()
+                                            status = if (hebrew) {
+                                                "המנהל אושר על ידי המנהל הראשי. עכשיו הוא שולח צימוד ובעל המכשיר מאשר במכשיר."
+                                            } else {
+                                                "Manager approved by the Root Admin. Pairing still needs owner approval on the device."
+                                            }
+                                        } catch (error: Exception) { reportError(error) }
+                                        finally { busy = false }
+                                    }
+                                }) { Text(if (hebrew) "אישור מנהל ראשי" else "Approve") }
+                                TextButton(enabled = !busy, onClick = {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            repository.decideManagerAccessRequest(requestId, false)
+                                            pendingManagerRequests =
+                                                repository.pendingManagerRequests()
+                                            status = if (hebrew) "בקשת המנהל נדחתה."
+                                            else "Manager request rejected."
+                                        } catch (error: Exception) { reportError(error) }
+                                        finally { busy = false }
+                                    }
+                                }) { Text(if (hebrew) "דחייה" else "Reject") }
+                            }
+                        }
+                    }
+                }
             }
             RemoteCollapsibleCard(
                 title = if (hebrew) "צימוד מכשיר" else "Pair a device",
@@ -1663,8 +1743,83 @@ internal fun SupabaseRemoteManagementScreen(
                                     if (hebrew) "זה הקוד של המכשיר הזה עצמו."
                                     else "This is this device's own code."
                                 }
-                                repository.createPairingRequest(targetDeviceId, adminName.trim())
-                                status = if (hebrew) "בקשת הצימוד נשלחה. יש לאשר אותה במכשיר המנוהל." else "Pairing request sent. Approve it on the managed device."
+                                // Root Admin gate, client-side only: the
+                                // server pieces already exist, so an
+                                // opted-in device gets pre-approval
+                                // before any pairing request is sent.
+                                // If the gate check itself fails, fail
+                                // closed instead of bypassing it.
+                                val gate = rootAdminGate(
+                                    deviceAllowsRootAdmin =
+                                        repository.deviceRootAdminAccessAllowed(targetDeviceId),
+                                    requesterIsRootAdmin =
+                                        runCatching { repository.isRootAdmin() }
+                                            .getOrDefault(false),
+                                    requestStatus = null,
+                                    requestExpiresAtEpochMs = null,
+                                    nowEpochMs = System.currentTimeMillis(),
+                                ).let { preliminary ->
+                                    if (preliminary != RootAdminGate.REQUEST_ROOT_ADMIN) {
+                                        preliminary
+                                    } else {
+                                        val mine = repository
+                                            .myManagerAccessRequest(targetDeviceId)
+                                            .optJSONObject(0)
+                                        rootAdminGate(
+                                            deviceAllowsRootAdmin = true,
+                                            requesterIsRootAdmin = false,
+                                            requestStatus = mine?.optString("status"),
+                                            requestExpiresAtEpochMs = mine
+                                                ?.optString("expires_at")
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let {
+                                                    runCatching {
+                                                        java.time.Instant.parse(it)
+                                                            .toEpochMilli()
+                                                    }.getOrNull()
+                                                },
+                                            nowEpochMs = System.currentTimeMillis(),
+                                        )
+                                    }
+                                }
+                                status = when (gate) {
+                                    RootAdminGate.DIRECT_PAIRING,
+                                    RootAdminGate.PAIRING_APPROVED -> {
+                                        repository.createPairingRequest(
+                                            targetDeviceId, adminName.trim(),
+                                        )
+                                        if (hebrew) {
+                                            "בקשת הצימוד נשלחה. יש לאשר אותה במכשיר המנוהל."
+                                        } else {
+                                            "Pairing request sent. Approve it on the managed device."
+                                        }
+                                    }
+                                    RootAdminGate.WAIT_ROOT_ADMIN -> if (hebrew) {
+                                        "הבקשה ממתינה לאישור המנהל הראשי. אחרי האישור לחץ שוב שליחת בקשת צימוד."
+                                    } else {
+                                        "Waiting for Root Admin approval. After approval, tap send pairing again."
+                                    }
+                                    RootAdminGate.REQUEST_ROOT_ADMIN -> {
+                                        try {
+                                            repository.createManagerAccessRequest(
+                                                targetDeviceId, adminName.trim(),
+                                            )
+                                            if (hebrew) {
+                                                "נשלחה בקשה לאישור המנהל הראשי. אחרי האישור לחץ שוב שליחת בקשת צימוד, ובעל המכשיר יאשר במכשיר."
+                                            } else {
+                                                "Root Admin approval requested. After approval, tap send pairing again; the owner then approves on the device."
+                                            }
+                                        } catch (error: ManagerNotificationException) {
+                                            pendingNotificationRequestId = error.requestId
+                                            pendingNotificationDeviceId = targetDeviceId
+                                            if (hebrew) {
+                                                "הבקשה נוצרה וממתינה לאישור המנהל הראשי; הודעת המייל אליו נכשלה, אבל הבקשה עצמה קיימת."
+                                            } else {
+                                                "Request created and waiting for the Root Admin; the email notice failed, but the request exists."
+                                            }
+                                        }
+                                    }
+                                }
                             } catch (error: Exception) { reportError(error) }
                             finally { busy = false }
                         }

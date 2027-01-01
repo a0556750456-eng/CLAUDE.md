@@ -1,6 +1,7 @@
 package com.manul.lock
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.BroadcastReceiver
@@ -12,6 +13,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.CancellationSignal
 import android.os.Build
+import android.os.Looper
 import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
@@ -163,7 +165,7 @@ internal object GeofenceAutomation {
                 "Android supports at most $MAX_REGISTERED_GEOFENCES registered location places."
             }
             val signature = zones.sortedBy { it.id }.joinToString("|") {
-                "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}"
+                "${it.id}:${it.latitude}:${it.longitude}:${it.effectiveRadiusMeters}"
             }
             val client = LocationServices.getGeofencingClient(context)
             val pendingIntent = pendingIntent(context)
@@ -242,10 +244,11 @@ internal object GeofenceAutomation {
             val geofences = zones.map { zone ->
                 require(zone.latitude.isFinite() && zone.latitude in -90.0..90.0)
                 require(zone.longitude.isFinite() && zone.longitude in -180.0..180.0)
-                require(zone.radiusMeters.isFinite() && zone.radiusMeters in 100f..100_000f)
+                // Radius floor 500 m, only enlarged above it: a legacy
+                // smaller radius is raised, never honoured.
                 Geofence.Builder()
                     .setRequestId(zone.id)
-                    .setCircularRegion(zone.latitude, zone.longitude, zone.radiusMeters)
+                    .setCircularRegion(zone.latitude, zone.longitude, zone.effectiveRadiusMeters)
                     .setExpirationDuration(Geofence.NEVER_EXPIRE)
                     .setTransitionTypes(
                         Geofence.GEOFENCE_TRANSITION_ENTER or
@@ -261,20 +264,27 @@ internal object GeofenceAutomation {
                     .build()
             }
             val geofencingRequest = GeofencingRequest.Builder()
-                .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
+                // EXIT too, so a device that moved while off (or while
+                // registration was down) is re-checked at registration;
+                // the receiver still demands GPS/cellular proof before
+                // actually leaving, and UNKNOWN keeps the old state.
+                .setInitialTrigger(
+                    GeofencingRequest.INITIAL_TRIGGER_ENTER or
+                        GeofencingRequest.INITIAL_TRIGGER_EXIT,
+                )
                 .addGeofences(geofences)
                 .build()
 
             // Invalidate the cache before removing the old fences. If the
             // process dies between remove and add, the next refresh must
             // register again instead of trusting a stale signature.
-            val registrationStart = preferences.edit()
+            // Proven inside-state is never erased by re-registration
+            // (boot, location-mode change): it is UNKNOWN until a
+            // verified ENTER/EXIT or a drastic cellular exit decides.
+            preferences.edit()
                 .remove(REGISTERED_SIGNATURE)
                 .putInt(REGISTRATION_COUNT, 0)
-            if (request.force) {
-                registrationStart.putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
-            }
-            registrationStart.apply()
+                .apply()
             client.removeGeofences(pendingIntent).addOnCompleteListener { removed ->
                 if (!removed.isSuccessful) {
                     try {
@@ -334,15 +344,15 @@ internal object GeofenceAutomation {
         val detail = error?.localizedMessage?.takeIf(String::isNotBlank)
         val fullMessage = if (detail == null) message else "$message $detail"
         Log.e(TAG, fullMessage, error)
+        // A registration failure is UNKNOWN, not proof of exit: the
+        // proven inside-state stays exactly as it was. The error is
+        // visible and retried; only verified evidence changes state.
         preferences.edit()
             .remove(REGISTERED_SIGNATURE)
             .putInt(REGISTRATION_COUNT, 0)
-            .putStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet())
             .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, fullMessage)
             .apply()
         (context.applicationContext as? ManulApplication)?.recordLog("ERROR", "אזורי מיקום: $fullMessage")
-        // Fail open for location-owned app restrictions and scheduled Home;
-        // keep unrelated manual/remote/quota policies intact.
         runCatching { ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(context) }
             .onFailure { Log.e(TAG, "Could not schedule geofence failure reconciliation", it) }
     }
@@ -389,11 +399,15 @@ internal object LocationLockPolicy {
 }
 
 /**
- * Pure decision for "real location only": a zone may turn on only from a
- * fresh satellite (GPS) fix that is really inside it. Network/Wi-Fi
- * locations are never proof of presence — a club or mall access point can
- * be registered in Google's database at a completely different place,
- * which made zones show "active now" in the wrong location.
+ * Pure decision for "real location only": entry and exit alike need a
+ * fresh satellite (GPS) fix. Network/Wi-Fi locations are never proof
+ * of presence or of leaving -- a club or mall access point can be
+ * registered in Google's database at a completely different place,
+ * which made zones show "active now" in the wrong location, and a
+ * shelter with no fix must not disconnect a zone without proof of
+ * exit. Entry is hard (confidently inside, error included); the
+ * uncertain band at the edge is UNKNOWN and keeps the previous
+ * proven state instead of flapping or erasing it.
  */
 internal object RealLocationGate {
     enum class Verdict { INSIDE, OUTSIDE, UNKNOWN }
@@ -415,25 +429,93 @@ internal object RealLocationGate {
             accuracyMeters > MAX_ACCURACY_METERS
         ) return Verdict.UNKNOWN
         if (!distanceMeters.isFinite() || !radiusMeters.isFinite()) return Verdict.UNKNOWN
-        // Clearly outside even after allowing for the fix error.
-        if (distanceMeters - accuracyMeters > radiusMeters) return Verdict.OUTSIDE
-        // Inside, allowing the same error at the edge so a real arrival
-        // at the boundary is not missed.
-        if (distanceMeters <= radiusMeters + accuracyMeters) return Verdict.INSIDE
+        val radius = ZoneRadiusPolicy.normalize(radiusMeters)
+        // Proven exit: clearly outside even after allowing for the
+        // fix error. Anything less is not proof of leaving.
+        if (distanceMeters - accuracyMeters > radius) return Verdict.OUTSIDE
+        // Hard entry: confidently inside even after allowing for the
+        // fix error. With the 500 m floor a real arrival at the place
+        // passes easily; merely touching the edge does not enter.
+        if (distanceMeters + accuracyMeters <= radius) return Verdict.INSIDE
+        // Edge band: neither proven in nor proven out.
         return Verdict.UNKNOWN
     }
 }
 
+/**
+ * Proven inside-state transitions. INSIDE enters, OUTSIDE leaves,
+ * and UNKNOWN -- no GPS fix, stale/mock/inaccurate fix, edge band,
+ * registration or Play-services error -- never erases or invents a
+ * state: whatever was proven before stays until real proof changes
+ * it (verified GPS, or a drastic cellular exit).
+ */
+internal object ZonePresenceState {
+    fun apply(
+        activeZoneIds: Set<String>,
+        zoneId: String,
+        verdict: RealLocationGate.Verdict,
+    ): Set<String> = when (verdict) {
+        RealLocationGate.Verdict.INSIDE -> activeZoneIds + zoneId
+        RealLocationGate.Verdict.OUTSIDE -> activeZoneIds - zoneId
+        RealLocationGate.Verdict.UNKNOWN -> activeZoneIds
+    }
+}
+
+/**
+ * Bounded re-verification when a geofence hint cannot be proven with
+ * GPS (arrival home indoors: ENTER hint, no satellite fix, DWELL
+ * two minutes later still none). Without this, nothing ever retried
+ * and the zone stayed inactive until the next leave/return cycle.
+ * Attempts are sparse and finite (battery: one short GPS fix each);
+ * UNKNOWN still never changes the proven state.
+ */
+internal object ZoneReverifyPolicy {
+    const val MAX_ATTEMPTS = 4
+    private val DELAYS_MILLIS = longArrayOf(
+        3 * 60_000L, 8 * 60_000L, 20 * 60_000L, 45 * 60_000L,
+    )
+
+    fun delayMillis(attempt: Int): Long =
+        DELAYS_MILLIS[attempt.coerceIn(0, DELAYS_MILLIS.lastIndex)]
+
+    fun shouldRetry(attempt: Int): Boolean = attempt in 0 until MAX_ATTEMPTS
+}
+
 class GeofenceTransitionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // A malformed intent / unexpected Application must never
+        // crash the process from a location broadcast (#168):
+        // UNKNOWN keeps the proven zone state, exactly like a
+        // Play-services error.
+        runCatching { handleReceive(context, intent) }
+            .onFailure { Log.e(TAG, "Geofence broadcast ignored", it) }
+    }
+
+    private fun handleReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_REVERIFY) {
+            val app = context.applicationContext as? ManulApplication ?: return
+            val zoneId = intent.getStringExtra(EXTRA_ZONE_ID) ?: return
+            val attempt = intent.getIntExtra(EXTRA_ATTEMPT, 0)
+            val pending = goAsync()
+            scope.launch {
+                try {
+                    reverifyZone(app, zoneId, attempt)
+                } catch (error: Exception) {
+                    Log.e(TAG, "Could not re-verify geofence zone", error)
+                } finally {
+                    pending.finish()
+                }
+            }
+            return
+        }
         if (intent.action != GeofenceAutomation.ACTION_GEOFENCE) return
         val event = GeofencingEvent.fromIntent(intent) ?: return
-        val app = context.applicationContext as ManulApplication
+        val app = context.applicationContext as? ManulApplication ?: return
         if (event.hasError()) {
             Log.e(TAG, "Geofence transition error ${event.errorCode}")
             app.recordLog("ERROR", "שגיאת אזור מיקום: ${event.errorCode}")
+            // Play-services error is UNKNOWN: keep the proven state.
             app.securePreferences.edit()
-                .putStringSet(ACTIVE_ZONES, emptySet())
                 .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, "שגיאת שירותי מיקום: ${event.errorCode}")
                 .apply()
             ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(app)
@@ -462,6 +544,136 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
         }
     }
 
+    /**
+     * Applies an entered/exited delta to the freshest proven set
+     * under [activeZonesLock]. Transitions await a GPS fix for up to
+     * 20 s; writing back the whole set read before that wait lost
+     * concurrent transitions of other zones (last writer won).
+     * Returns false when the write failed (UNKNOWN: state kept).
+     */
+    private fun commitZoneDelta(
+        app: ManulApplication,
+        entered: Set<String>,
+        exited: Set<String>,
+        removed: Set<String>,
+        cellCaptures: Map<String, Set<String>> = emptyMap(),
+    ): Boolean {
+        val prefs = app.securePreferences
+        synchronized(activeZonesLock) {
+            val fresh = prefs.getStringSet(ACTIVE_ZONES, emptySet()).orEmpty()
+            val updated = (fresh - removed - exited) + entered
+            val editor = prefs.edit().putStringSet(ACTIVE_ZONES, updated)
+            // Cellular capture only ever happens here, on GPS-proven
+            // presence (see applyTransition): cells captured while
+            // editing a zone from somewhere else caused false
+            // drastic exits at the real place.
+            for ((groupId, cells) in cellCaptures) {
+                if (cells.isEmpty()) continue
+                val existing = prefs.getStringSet(
+                    CellZoneManager.prefKey(groupId), emptySet(),
+                ).orEmpty()
+                val union = existing + cells
+                // Bounded: a huge union would make drastic exit
+                // unreachable; keep the proven set once it is large.
+                if (union.size <= MAX_CAPTURED_CELLS) {
+                    editor.putStringSet(CellZoneManager.prefKey(groupId), union)
+                }
+            }
+            return editor.commit()
+        }
+    }
+
+    private fun scheduleReverify(app: ManulApplication, zoneId: String, attempt: Int) {
+        if (!ZoneReverifyPolicy.shouldRetry(attempt)) return
+        val alarms = app.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return
+        val intent = Intent(app, GeofenceTransitionReceiver::class.java)
+            .setAction(ACTION_REVERIFY)
+            .putExtra(EXTRA_ZONE_ID, zoneId)
+            .putExtra(EXTRA_ATTEMPT, attempt)
+        val pending = PendingIntent.getBroadcast(
+            app,
+            zoneId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        runCatching {
+            alarms.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                System.currentTimeMillis() + ZoneReverifyPolicy.delayMillis(attempt),
+                pending,
+            )
+        }.onFailure { Log.e(TAG, "Could not schedule zone re-verification", it) }
+    }
+
+    private fun verdictFor(
+        fix: Location?,
+        zone: GeofenceZoneEntity,
+    ): RealLocationGate.Verdict {
+        if (fix == null) return RealLocationGate.Verdict.UNKNOWN
+        val distance = FloatArray(1)
+        Location.distanceBetween(
+            fix.latitude, fix.longitude, zone.latitude, zone.longitude, distance,
+        )
+        return RealLocationGate.decide(
+            provider = fix.provider,
+            isMock = isMock(fix),
+            fixAgeMs = System.currentTimeMillis() - fix.time,
+            accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else Float.NaN,
+            distanceMeters = distance[0],
+            radiusMeters = zone.effectiveRadiusMeters,
+        )
+    }
+
+    /** One bounded retry of an unproven ENTER/EXIT hint. */
+    private suspend fun reverifyZone(app: ManulApplication, zoneId: String, attempt: Int) {
+        val prefs = app.securePreferences
+        val zone = app.database.geofenceZoneDao().getAll()
+            .firstOrNull { it.enabled && it.id == zoneId }
+        if (zone == null) {
+            commitZoneDelta(app, emptySet(), emptySet(), setOf(zoneId))
+            return
+        }
+        val wasActive = zoneId in prefs.getStringSet(ACTIVE_ZONES, emptySet()).orEmpty()
+        val verdict = verdictFor(realGpsFix(app, null), zone)
+        val drasticCellExit = verdict == RealLocationGate.Verdict.UNKNOWN &&
+            wasActive &&
+            prefs.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
+            CellZoneManager.isDrasticExit(
+                prefs.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
+                    .orEmpty(),
+                CellZoneManager.currentCells(app),
+            )
+        when {
+            verdict == RealLocationGate.Verdict.INSIDE -> {
+                val captures = if (
+                    prefs.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false)
+                ) {
+                    mapOf(zone.effectiveGroupId to CellZoneManager.currentCells(app))
+                } else {
+                    emptyMap()
+                }
+                if (commitZoneDelta(app, setOf(zoneId), emptySet(), emptySet(), captures)) {
+                    ScheduleBoundaryReceiver.requestRefresh(app)
+                }
+            }
+            verdict == RealLocationGate.Verdict.OUTSIDE || drasticCellExit -> {
+                if (commitZoneDelta(app, emptySet(), setOf(zoneId), emptySet())) {
+                    ScheduleBoundaryReceiver.requestRefresh(app)
+                }
+            }
+            ZoneReverifyPolicy.shouldRetry(attempt + 1) -> {
+                // Still no proof (indoors/shelter): keep the proven
+                // state and try again later, bounded.
+                scheduleReverify(app, zoneId, attempt + 1)
+            }
+            else -> app.recordLog(
+                "INFO",
+                "אימות אזור מיקום הסתיים בלי מיקום GPS אמיתי; המצב המוכח נשמר: ${zone.name}",
+            )
+        }
+    }
+
     private suspend fun applyTransition(
         app: ManulApplication,
         transition: Int,
@@ -469,71 +681,104 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
         triggeringLocation: Location?,
     ) {
         val prefs = app.securePreferences
-        val active = prefs.getStringSet(ACTIVE_ZONES, emptySet()).orEmpty().toMutableSet()
-        if (transition == Geofence.GEOFENCE_TRANSITION_EXIT) {
-            // Leaving always releases immediately; no proof needed to open.
-            active -= ids
-        } else {
-            // ENTER/DWELL from Play services is only a hint: it is driven
-            // by network/Wi-Fi location. Verify with a real GPS fix before
-            // turning a zone on, so a mis-registered access point cannot
-            // activate a zone in the wrong place.
-            val zones = app.database.geofenceZoneDao().getAll()
-                .filter { it.enabled && it.id in ids }
-            val fix = realGpsFix(app, triggeringLocation)
-            for (zone in zones) {
-                val verdict = if (fix == null) {
-                    RealLocationGate.Verdict.UNKNOWN
-                } else {
-                    val distance = FloatArray(1)
-                    Location.distanceBetween(
-                        fix.latitude, fix.longitude, zone.latitude, zone.longitude, distance,
+        val activeSnapshot = prefs.getStringSet(ACTIVE_ZONES, emptySet()).orEmpty().toSet()
+        // ENTER, DWELL and EXIT from Play services are all only hints:
+        // they are driven by network/Wi-Fi location. Verify with a
+        // real GPS fix before changing the proven state in either
+        // direction, so a mis-registered access point cannot activate
+        // a zone in the wrong place and a shelter with no fix cannot
+        // disconnect one without proof of exit. UNKNOWN keeps the
+        // previous state exactly as it was.
+        val zones = app.database.geofenceZoneDao().getAll()
+            .filter { it.enabled && it.id in ids }
+        // Places that no longer exist (deleted/disabled) hold no state;
+        // that is an explicit configuration change, not UNKNOWN.
+        val removed = ids - zones.mapTo(mutableSetOf()) { it.id }
+        val fix = realGpsFix(app, triggeringLocation)
+        // Cellular evidence is consulted only to prove a drastic exit
+        // when GPS cannot decide; it never proves entry.
+        val currentCells by lazy {
+            if (transition == Geofence.GEOFENCE_TRANSITION_EXIT) {
+                CellZoneManager.currentCells(app)
+            } else {
+                emptySet()
+            }
+        }
+        val entered = mutableSetOf<String>()
+        val exited = mutableSetOf<String>()
+        val unproven = mutableListOf<String>()
+        val cellCaptures = mutableMapOf<String, Set<String>>()
+        for (zone in zones) {
+            val verdict = verdictFor(fix, zone)
+            val drasticCellExit = verdict == RealLocationGate.Verdict.UNKNOWN &&
+                transition == Geofence.GEOFENCE_TRANSITION_EXIT &&
+                zone.id in activeSnapshot &&
+                prefs.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
+                CellZoneManager.isDrasticExit(
+                    prefs.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
+                        .orEmpty(),
+                    currentCells,
+                )
+            when {
+                drasticCellExit -> {
+                    app.recordLog(
+                        "INFO",
+                        "יציאה מאזור מיקום לפי סלולר: כל התאים שנשמרו נעלמו: ${zone.name}",
                     )
-                    RealLocationGate.decide(
-                        provider = fix.provider,
-                        isMock = isMock(fix),
-                        fixAgeMs = System.currentTimeMillis() - fix.time,
-                        accuracyMeters = if (fix.hasAccuracy()) fix.accuracy else Float.NaN,
-                        distanceMeters = distance[0],
-                        radiusMeters = zone.radiusMeters,
-                    )
+                    exited += zone.id
                 }
-                when (verdict) {
-                    RealLocationGate.Verdict.INSIDE -> active += zone.id
-                    RealLocationGate.Verdict.OUTSIDE -> active -= zone.id
-                    RealLocationGate.Verdict.UNKNOWN -> {
-                        // No real fix (indoors / GPS off): do not turn on
-                        // from Wi-Fi. DWELL gives a second verification
-                        // chance after staying two minutes.
-                        // Also clears a stale "active" left by an old
-                        // Wi-Fi-driven entry that was never verified.
-                        active -= zone.id
-                        app.recordLog(
-                            "INFO",
-                            "אזור מיקום לא הופעל בלי מיקום GPS אמיתי: ${zone.name}",
+                verdict == RealLocationGate.Verdict.INSIDE -> {
+                    entered += zone.id
+                    if (prefs.getBoolean(
+                            CellZoneManager.enabledKey(zone.effectiveGroupId), false,
                         )
+                    ) {
+                        // Proven presence: this is the only moment
+                        // cells may be captured for this place.
+                        cellCaptures[zone.effectiveGroupId] =
+                            CellZoneManager.currentCells(app)
                     }
+                }
+                verdict == RealLocationGate.Verdict.OUTSIDE -> exited += zone.id
+                else -> {
+                    // No real fix (indoors / shelter / GPS off) or the
+                    // uncertain edge band: do not enter from Wi-Fi and
+                    // do not leave without proof. DWELL gives a second
+                    // chance after two minutes, and bounded
+                    // re-verification retries after that, so arriving
+                    // home without GPS is not stuck forever.
+                    app.recordLog(
+                        "INFO",
+                        "מצב אזור מיקום לא שונה בלי מיקום GPS אמיתי: ${zone.name}",
+                    )
+                    val needsProof =
+                        (transition != Geofence.GEOFENCE_TRANSITION_EXIT &&
+                            zone.id !in activeSnapshot) ||
+                            (transition == Geofence.GEOFENCE_TRANSITION_EXIT &&
+                                zone.id in activeSnapshot)
+                    if (needsProof) unproven += zone.id
                 }
             }
         }
-        if (!prefs.edit().putStringSet(ACTIVE_ZONES, active).commit()) {
-            val message = "לא ניתן לשמור את מצב אזור המיקום; הגבלות המיקום שוחררו עד לרענון."
+        if (!commitZoneDelta(app, entered, exited, removed, cellCaptures)) {
+            val message = "לא ניתן לשמור את מצב אזור המיקום; המצב הקודם נשמר עד לרענון."
             Log.e(TAG, message)
             app.recordLog("ERROR", message)
+            // A failed write is UNKNOWN too: never erase the state.
             prefs.edit()
-                .putStringSet(ACTIVE_ZONES, emptySet())
                 .putString(StageTenAutomation.PREF_GEOFENCE_ERROR, message)
                 .apply()
             runCatching { ScheduleBoundaryReceiver.requestGeofenceFailureRefresh(app) }
                 .onFailure { Log.e(TAG, "Could not reconcile failed geofence state write", it) }
             return
         }
+        unproven.forEach { scheduleReverify(app, it, attempt = 0) }
         val transitionName = when (transition) {
             Geofence.GEOFENCE_TRANSITION_ENTER -> "כניסה"
             Geofence.GEOFENCE_TRANSITION_DWELL -> "שהייה"
             else -> "יציאה"
         }
-        Log.i(TAG, "Geofence $transitionName: ${ids.joinToString()}; active=${active.joinToString()}")
+        Log.i(TAG, "Geofence $transitionName: ${ids.joinToString()}")
         app.recordLog("INFO", "זוהתה $transitionName לאזור מיקום: ${ids.joinToString()}")
         ScheduleBoundaryReceiver.requestRefresh(app)
     }
@@ -569,16 +814,24 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
             suspendCancellableCoroutine { continuation ->
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val signal = CancellationSignal()
-                    continuation.invokeOnCancellation { signal.cancel() }
+                    // Owned here and always shut down: a fresh
+                    // executor per fix leaked a thread every time.
+                    val executor = Executors.newSingleThreadExecutor()
+                    continuation.invokeOnCancellation {
+                        signal.cancel()
+                        executor.shutdownNow()
+                    }
                     runCatching {
                         manager.getCurrentLocation(
                             LocationManager.GPS_PROVIDER,
                             signal,
-                            Executors.newSingleThreadExecutor(),
+                            executor,
                         ) { location ->
+                            executor.shutdown()
                             if (continuation.isActive) continuation.resume(location)
                         }
                     }.onFailure {
+                        executor.shutdownNow()
                         if (continuation.isActive) continuation.resume(null)
                     }
                 } else {
@@ -597,8 +850,17 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
                     }
                     continuation.invokeOnCancellation { manager.removeUpdates(listener) }
                     runCatching {
+                        // Explicit main Looper: this runs on an IO
+                        // coroutine thread with no Looper of its own, so
+                        // a null Looper threw on the pre-API-30 path
+                        // (the SDK 29 location crash) and no GPS fix
+                        // was ever delivered there.
                         @Suppress("DEPRECATION")
-                        manager.requestSingleUpdate(LocationManager.GPS_PROVIDER, listener, null)
+                        manager.requestSingleUpdate(
+                            LocationManager.GPS_PROVIDER,
+                            listener,
+                            Looper.getMainLooper(),
+                        )
                     }.onFailure {
                         if (continuation.isActive) continuation.resume(null)
                     }
@@ -609,7 +871,14 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTIVE_ZONES = "stage10_active_zones"
+        const val ACTION_REVERIFY = "com.manul.lock.GEOFENCE_REVERIFY"
+        private const val EXTRA_ZONE_ID = "zone_id"
+        private const val EXTRA_ATTEMPT = "attempt"
+        private const val MAX_CAPTURED_CELLS = 128
         private const val TAG = "ManulGeofence"
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /** Guards every read-modify-write of [ACTIVE_ZONES]. */
+        internal val activeZonesLock = Any()
     }
 }

@@ -1,6 +1,8 @@
 package com.manul.lock
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -20,6 +22,11 @@ class SettingsBackupTest {
             "adb_private_key",
             "app_lock_enabled",
             "app_lock_packages",
+            "password_settings_locked",
+            "protection_list_requires_password",
+            "self_protection_consent",
+            "guard_settings_apps",
+            "setting_policy_manual",
         ).forEach { assertTrue(it, isSensitiveBackupKey(it)) }
     }
 
@@ -37,5 +44,19 @@ class SettingsBackupTest {
             "app_lock_unlock_mode",
             "app_lock_unlock_timer_minutes",
         ).forEach { assertFalse(it, isSensitiveBackupKey(it)) }
+    }
+
+    @Test
+    fun oversizedBackupIsRejectedNotTruncated() {
+        assertThrows(IllegalArgumentException::class.java) {
+            readBackupTextLimited("x".repeat(101).byteInputStream(), maxChars = 100)
+        }
+        assertEquals(
+            "abc",
+            readBackupTextLimited("abc".byteInputStream(), maxChars = 100),
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            decryptSettingsBackup("x".repeat(MAX_BACKUP_CHARS + 1), "password")
+        }
     }
 }

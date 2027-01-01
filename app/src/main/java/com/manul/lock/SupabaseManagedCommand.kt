@@ -3,6 +3,10 @@ package com.manul.lock
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.UserManager
@@ -886,6 +890,7 @@ private suspend fun applyManagedCommandInternal(
                 // Re-apply the restored state; restoring only the
                 // preference would leave enforcement on the new value.
                 runCatching { applySupabaseRemoteRestrictions(context, preferences) }
+                runCatching { scheduleSupabaseMaintenanceEnd(context, preferences) }
                 throw error
             }
             app.recordLog("INFO", "SUPABASE restriction ${parts[0]}=${parts[1]}.")
@@ -967,7 +972,7 @@ private suspend fun applyManagedCommandInternal(
                     }
                     ManulHomeLauncher.setMode(context, preferences, ManulHomeLauncher.MULTI_KIOSK_ACTIVE, true)
                 }
-                "off" -> ManulHomeLauncher.exitAll(context, preferences)
+                "off" -> ManulHomeLauncher.exitForeground(context, preferences)
                 else -> error("Unsupported remote Home mode.")
             }
             app.recordLog("INFO", "SUPABASE Home mode changed to ${payload.reqString("value")}.")
@@ -998,6 +1003,7 @@ private suspend fun applyManagedCommandInternal(
                 runCatching { applySupabaseRemoteRestrictions(context, preferences) }
                 throw error
             }
+            scheduleSupabaseMaintenanceEnd(context, preferences)
             app.recordLog("INFO", "SUPABASE $minutes-minute maintenance mode started.")
         }
         "setting_value" -> {
@@ -1046,6 +1052,42 @@ private suspend fun applyManagedCommandInternal(
         // management with no way back: always refuse.
         "unlink_approve" -> error("Remote unlink is not supported.")
         else -> error("Unsupported remote command.")
+    }
+}
+
+internal fun maintenanceAlarmTarget(end: Long, now: Long): Long? = end.takeIf { it > now }
+
+internal fun scheduleSupabaseMaintenanceEnd(context: Context, preferences: SharedPreferences) {
+    val end = preferences.getLong("supabase_remote_maintenance_end", 0L)
+    val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val pending = PendingIntent.getBroadcast(
+        context, 1535,
+        Intent(context, SupabaseMaintenanceReceiver::class.java)
+            .setAction("com.manul.lock.MAINTENANCE_END"),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val target = maintenanceAlarmTarget(end, System.currentTimeMillis())
+    if (target == null) {
+        alarms.cancel(pending)
+        if (end > 0L) restoreExpiredSupabaseMaintenance(context, preferences)
+        return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarms.canScheduleExactAlarms()) {
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target, pending)
+    } else {
+        try {
+            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target, pending)
+        } catch (error: SecurityException) {
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target, pending)
+        }
+    }
+}
+
+class SupabaseMaintenanceReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as? ManulApplication ?: return
+        runCatching { restoreExpiredSupabaseMaintenance(context, app.securePreferences) }
+        runCatching { scheduleSupabaseMaintenanceEnd(context, app.securePreferences) }
     }
 }
 

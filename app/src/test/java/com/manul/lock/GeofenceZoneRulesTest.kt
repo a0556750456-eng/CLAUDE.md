@@ -101,4 +101,31 @@ class GeofenceZoneRulesTest {
         assertTrue(mondayAllDay.isActiveAt(LocalDateTime.of(2024, 1, 1, 12, 0).atZone(utc)))
         assertFalse(mondayAllDay.isActiveAt(LocalDateTime.of(2024, 1, 3, 12, 0).atZone(utc)))
     }
+
+    @Test
+    fun legacyRadiusBelow500IsRaisedToTheFloor() {
+        // Fixture radius is 300 m: effective radius is the 500 m floor.
+        assertEquals(500f, zone("540-720").effectiveRadiusMeters)
+        assertEquals(
+            750f,
+            zone("540-720").copy(radiusMeters = 750f).effectiveRadiusMeters,
+        )
+    }
+
+    @Test
+    fun conditionMetOnlyWhenProvenInsideAndInsideActiveHours() {
+        val mondayMorning = LocalDateTime.of(2024, 1, 1, 10, 0).atZone(utc)
+        val mondayNight = LocalDateTime.of(2024, 1, 1, 23, 0).atZone(utc)
+        val place = zone("540-720")
+        // Proven inside + active hours: governs.
+        assertTrue(place.isConditionMetAt(setOf("zone"), mondayMorning))
+        // Not proven inside: silent, even in active hours.
+        assertFalse(place.isConditionMetAt(emptySet(), mondayMorning))
+        // Proven inside but outside active hours: silent.
+        assertFalse(place.isConditionMetAt(setOf("zone"), mondayNight))
+        // Disabled place never governs.
+        assertFalse(
+            place.copy(enabled = false).isConditionMetAt(setOf("zone"), mondayMorning),
+        )
+    }
 }

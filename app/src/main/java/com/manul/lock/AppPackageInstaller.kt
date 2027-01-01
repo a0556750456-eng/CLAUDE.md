@@ -11,6 +11,26 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.io.InputStream
+import java.io.OutputStream
+
+// Hard caps so a hostile or corrupt archive cannot fill storage or
+// wedge Manul: 1 GiB total payload, at most 128 split APKs.
+private const val MAX_INSTALL_BYTES = 1024L * 1024 * 1024
+private const val MAX_ARCHIVE_APKS = 128
+
+private fun copyCapped(input: InputStream, output: OutputStream, already: Long): Long {
+    val buffer = ByteArray(64 * 1024)
+    var total = already
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > MAX_INSTALL_BYTES) throw IllegalStateException("הקובץ גדול מדי להתקנה דרך מנעול.")
+        output.write(buffer, 0, read)
+    }
+    return total
+}
 
 fun installSelectedApk(context: Context, apkUri: Uri) {
     installSelectedPackageArchive(context, apkUri)
@@ -41,7 +61,7 @@ private fun installSingleApk(context: Context, apkUri: Uri) {
                 ?: throw IllegalStateException("Could not read the selected APK")
             input.use {
                 session.openWrite("selected-app.apk", 0, -1).use { output ->
-                    it.copyTo(output)
+                    copyCapped(it, output, 0)
                     session.fsync(output)
                 }
             }
@@ -70,6 +90,7 @@ private fun installArchive(context: Context, archiveUri: Uri) {
                 ZipInputStream(input).use { zip ->
                     var entry: ZipEntry? = zip.nextEntry
                     var apkCount = 0
+                    var totalBytes = 0L
                     while (entry != null) {
                         if (!entry.isDirectory && entry.name.lowercase().endsWith(".apk")) {
                             // Index-prefix: archives can contain the same
@@ -78,8 +99,9 @@ private fun installArchive(context: Context, archiveUri: Uri) {
                             // name would overwrite the earlier split.
                             val fileName = "$apkCount-" +
                                 entry.name.substringAfterLast('/').ifBlank { "split.apk" }
+                            if (apkCount >= MAX_ARCHIVE_APKS) throw IllegalStateException("הארכיון מכיל יותר מדי קבצים.")
                             session.openWrite(fileName, 0, -1).use { output ->
-                                zip.copyTo(output)
+                                totalBytes = copyCapped(zip, output, totalBytes)
                                 session.fsync(output)
                             }
                             apkCount++

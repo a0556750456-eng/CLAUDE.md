@@ -33,7 +33,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
@@ -743,29 +742,65 @@ private fun ManulApp(
             settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN)
     }
     var protectionListUnlocked by remember { mutableStateOf(false) }
+    // True only for the current visit to the password settings, after the
+    // entry gate verified the master password. Reset on leaving, so the
+    // next entry asks again.
+    var passwordsEntryVerified by remember { mutableStateOf(false) }
+    // The floating-menu token was master-verified there; it gets the
+    // same timed session a password entry here would get.
+    var adminSessionUntil by remember {
+        mutableStateOf(
+            if (settingsAccess == MainActivity.SettingsAccess.MAIN_ADMIN ||
+                settingsAccess == MainActivity.SettingsAccess.KIOSK_ADMIN
+            ) System.currentTimeMillis() + 5 * 60_000L else 0L,
+        )
+    }
     // Restoring straight into the Updates Center must not demand a
     // password either; management rights follow the configured access.
     var appCenterAdmin by remember {
         mutableStateOf(
             isAdminSessionUnlocked ||
-                passwordManager.appCenterAccess == AppCenterAccess.OPEN,
+                (!passwordManager.hasMasterPassword &&
+                    passwordManager.appCenterAccess == AppCenterAccess.OPEN),
         )
     }
+    // Admin session: granted only by a fresh master verification (or the
+    // floating-menu token), expires after a few minutes, and ends the
+    // moment Manul leaves the foreground — entering the launcher locks
+    // Manul exactly like exiting the app. The launcher is a separate
+    // app with its own settings; it never carries Manul rights.
+    fun adminSessionValid(): Boolean =
+        isAdminSessionUnlocked && System.currentTimeMillis() < adminSessionUntil
+    fun grantAdminSession() {
+        isAdminSessionUnlocked = true
+        adminSessionUntil = System.currentTimeMillis() + 5 * 60_000L
+    }
+    fun endAdminSession() {
+        isAdminSessionUnlocked = false
+        adminSessionUntil = 0L
+        protectionListUnlocked = false
+        passwordsEntryVerified = false
+        appCenterAdmin = !passwordManager.hasMasterPassword &&
+            passwordManager.appCenterAccess == AppCenterAccess.OPEN
+    }
     fun requireMaster(action: () -> Unit) {
-        if (isAdminSessionUnlocked) action() else pendingPasswordAction = action
+        if (!passwordManager.hasMasterPassword || adminSessionValid()) action()
+        else {
+            endAdminSession()
+            pendingPasswordAction = action
+        }
     }
     fun openSettings(action: () -> Unit) {
-        if (passwordManager.settingsLocked) requireMaster(action) else action()
+        // A master password exists to protect management: settings,
+        // favorites, schedules and every management screen ask for it.
+        // No master password = nothing to ask against.
+        if (passwordManager.hasMasterPassword) requireMaster(action) else action()
     }
     // Managing another device always requires the admin (master) password,
     // when one is set, regardless of the settings-lock toggle.
     fun openRemoteManagement(action: () -> Unit) {
         if (passwordManager.hasMasterPassword) requireMaster(action) else action()
     }
-    // True only for the current visit to the password settings, after the
-    // entry gate below verified the master password. Reset on leaving, so
-    // the next entry asks again.
-    var passwordsEntryVerified by remember { mutableStateOf(false) }
     fun openPasswords(returnScreen: String) {
         val entryBlocked = preferences.getBoolean("password_change", false)
         if (entryBlocked && passwordManager.hasMasterPassword) {
@@ -793,8 +828,18 @@ private fun ManulApp(
     // screen that looks stuck, so fall back to where the category was
     // opened from instead.
     fun backToCategory() {
-        screen = if (selectedCategory != null) "category"
-            else categoryReturnScreen.takeIf { it != "category" } ?: "home"
+        // Only categories with a real screen may be returned to. The
+        // accessibility category opens stage_five directly; returning
+        // to "category" for it showed the empty construction preview.
+        val realCategoryScreens = setOf(
+            "network", "system", "communications", "apps", "protection", "schedules",
+        )
+        if (selectedCategory?.id in realCategoryScreens) {
+            screen = "category"
+        } else {
+            selectedCategory = null
+            screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"
+        }
     }
     fun openAppCenter() {
         // Entering Manul and reaching updates never asks for a password.
@@ -803,9 +848,12 @@ private fun ManulApp(
         // immediately and only its management parts stay protected
         // behind the in-screen master-password unlock.
         when (passwordManager.appCenterAccess) {
-            AppCenterAccess.OPEN -> { appCenterAdmin = true; screen = "app_center" }
+            AppCenterAccess.OPEN -> {
+                appCenterAdmin = !passwordManager.hasMasterPassword || adminSessionValid()
+                screen = "app_center"
+            }
             AppCenterAccess.UPDATES_ONLY -> {
-                appCenterAdmin = isAdminSessionUnlocked
+                appCenterAdmin = adminSessionValid()
                 screen = "app_center"
             }
             AppCenterAccess.LOCKED -> requireMaster {
@@ -819,6 +867,25 @@ private fun ManulApp(
     // keeps the master-password gate when settings are locked.
     fun isPasswordFreeScreen(value: String): Boolean =
         value == "home" || value == "wizard" || value == "app_center"
+    LaunchedEffect(screen, isAdminSessionUnlocked, adminSessionUntil) {
+        if (!kioskSettingsOnly && passwordManager.hasMasterPassword &&
+            !isPasswordFreeScreen(screen)
+        ) {
+            val remaining = adminSessionUntil - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                endAdminSession()
+                screen = "home"
+                selectedCategory = null
+            } else {
+                kotlinx.coroutines.delay(remaining)
+                if (!isPasswordFreeScreen(screen) && !adminSessionValid()) {
+                    endAdminSession()
+                    screen = "home"
+                    selectedCategory = null
+                }
+            }
+        }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (kioskSettingsOnly) {
@@ -833,31 +900,29 @@ private fun ManulApp(
                     protectionListUnlocked = false
                 }
             } else if (event == Lifecycle.Event.ON_START) {
-                if (relockPending && passwordManager.settingsLocked && !isAdminSessionUnlocked &&
-                    !isPasswordFreeScreen(screen)
-                ) {
-                    // Same screen as before leaving, behind a fresh gate.
-                    requireMaster {
-                        relockPending = false
-                        if (openStageNine) screen = "stage_nine"
-                    }
-                } else {
-                    relockPending = false
-                    if (openStageNine && passwordManager.settingsLocked && !isAdminSessionUnlocked) {
-                        requireMaster { screen = "stage_nine" }
-                    }
+                relockPending = false
+                if (openStageNine && passwordManager.hasMasterPassword && !adminSessionValid()) {
+                    requireMaster { screen = "stage_nine" }
                 }
+            } else if (event == Lifecycle.Event.ON_STOP && ExternalResultPending.active) {
+                // System file picker for backup: keep the screen and
+                // its result launcher alive until the result returns.
+                Unit
             } else if (event == Lifecycle.Event.ON_STOP) {
-                isAdminSessionUnlocked = false
-                protectionListUnlocked = false
+                // Leaving Manul — to the launcher, another app, recents
+                // or screen-off — locks it exactly like exiting: the
+                // admin session ends and protected navigation resets
+                // home, so returning never lands inside settings,
+                // schedules, kiosk management or the app center's
+                // management parts without the master password.
+                endAdminSession()
                 pendingPasswordAction = null
-                // Keep the current screen for the return trip (unless the
-                // app is closed or auto-close removes the task); only the
-                // admin session ends. ON_START re-gates protected settings
-                // screens only — home and updates return password-free.
-                relockPending = passwordManager.settingsLocked && !isPasswordFreeScreen(screen)
-                if (relockPending) showInfo = false
-                appCenterAdmin = passwordManager.appCenterAccess == AppCenterAccess.OPEN
+                relockPending = false
+                showInfo = false
+                if (!isPasswordFreeScreen(screen)) {
+                    screen = "home"
+                    selectedCategory = null
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -3401,7 +3466,7 @@ private fun ManulApp(
             screen == "manul_browser" -> backToCategory()
             screen == "browser_sites" -> screen = browserSitesReturnScreen
             screen == "app_catalog" || screen == "netfree" -> screen = managementReturnScreen
-            screen == "device_health" || screen == "installation_management" -> screen = "preferences"
+            screen == "device_health" || screen == "installation_management" || screen == "privacy_terms" -> screen = "preferences"
             screen == "provisioner" -> screen = "initial_setup"
             screen == "factory_qr" -> screen = "initial_setup"
             // Parental controls returns to its app-management parent.
@@ -3457,7 +3522,7 @@ private fun ManulApp(
                             screen == "browser_sites" -> screen = browserSitesReturnScreen
                             screen == "app_catalog" || screen == "netfree" ||
                                 screen == "quick_setup" || screen == "qr_provisioning" -> screen = managementReturnScreen
-                            screen == "device_health" || screen == "installation_management" -> screen = "preferences"
+                            screen == "device_health" || screen == "installation_management" || screen == "privacy_terms" -> screen = "preferences"
                             // Same as system back: leave passwords to
                             // wherever they were opened from, unverified.
                             screen == "passwords" -> {
@@ -3607,12 +3672,6 @@ private fun ManulApp(
                     },
                 )
 
-                                "quick_preferences" -> PageShell(
-                    if (hebrew) "הגדרות" else "Settings",
-                    strings.back,
-                    onBack = { screen = "home" },
-                ) { }
-
                 "preferences" -> PreferencesScreen(
                     strings = strings,
                     hebrew = hebrew,
@@ -3638,8 +3697,11 @@ private fun ManulApp(
                     onSetup = { openSettings { screen = "initial_setup" } },
                     onDeviceHealth = { screen = "device_health" },
                     onInstallationManagement = { screen = "installation_management" },
+                    onPrivacyTerms = { screen = "privacy_terms" },
                     onBack = { screen = "home" },
                 )
+
+                "privacy_terms" -> PrivacyTermsScreen(hebrew = hebrew, onBack = { screen = "preferences" })
 
                 "passwords" -> PageShell(
                     if (hebrew) "סיסמאות" else "Passwords",
@@ -3882,7 +3944,14 @@ private fun ManulApp(
                     } else if (category.id == "schedules") {
                         StageTenScreen(app = app, hebrew = hebrew, onBack = { screen = categoryReturnScreen.takeIf { it != "category" } ?: "home"; selectedCategory = null })
                     } else {
-                        CategoryScreen(category, strings, onBack = { screen = "home"; selectedCategory = null })
+                        // No construction/empty category window exists:
+                        // categories without a real screen here open
+                        // their direct screen from Settings, so a stale
+                        // restored state returns to Settings instead.
+                        LaunchedEffect(category.id) {
+                            selectedCategory = null
+                            screen = "preferences"
+                        }
                     }
                 }
 
@@ -4106,7 +4175,7 @@ private fun ManulApp(
                     protectionListUnlocked = protectionListUnlocked,
                     darkMode = darkMode,
                     onPreferences = { openSettings { screen = "preferences" } },
-                    onQuickPreferences = { openSettings { screen = "quick_preferences" } },
+                    onQuickPreferences = { openSettings { screen = "preferences" } },
                     onPasswords = { openPasswords("home") },
                     onFavorites = { openSettings { screen = "favorites" } },
                     onUpdates = { openAppCenter() },
@@ -4131,7 +4200,7 @@ private fun ManulApp(
                             onCredential = {
                                 val action = pendingPasswordAction
                                 pendingPasswordAction = null
-                                isAdminSessionUnlocked = true
+                                grantAdminSession()
                                 action?.invoke()
                                 null
                             },
@@ -4151,7 +4220,7 @@ private fun ManulApp(
                         if (passwordManager.verifyMasterPassword(secret)) {
                             val action = pendingPasswordAction
                             pendingPasswordAction = null
-                            isAdminSessionUnlocked = true
+                            grantAdminSession()
                             action?.invoke()
                             null
                         } else if (hebrew) "סיסמה שגויה." else "Incorrect password."
@@ -4908,11 +4977,10 @@ private fun ManulHomeActionCard(
             bottomEnd = 22.dp,
             bottomStart = 10.dp,
         ),
-        border = BorderStroke(
-            1.dp,
-            if (darkMode) ManulPalette.steel.copy(alpha = 0.72f)
-            else MaterialTheme.colorScheme.outline,
-        ),
+        // Same frame as every other main-screen card (protection
+        // status, protection list, updates): Settings/Favorites were
+        // the only two without a border.
+        border = androidx.compose.material3.CardDefaults.outlinedCardBorder(),
     ) {
         Column(
             Modifier.fillMaxWidth().padding(14.dp),
@@ -5576,6 +5644,7 @@ private fun PreferencesScreen(
     onSetup: () -> Unit,
     onDeviceHealth: () -> Unit,
     onInstallationManagement: () -> Unit,
+    onPrivacyTerms: () -> Unit,
     onBack: () -> Unit,
 ) {
     var categoryQuery by rememberSaveable { mutableStateOf("") }
@@ -5668,6 +5737,48 @@ private fun PreferencesScreen(
                 vectorIcon = Icons.Default.Shield,
                 onClick = onDeviceHealth,
             )
+        }
+        // Legal information is never behind the admin password:
+        // the user must always be able to read it, offline too.
+        ManulCard(
+            title = if (hebrew) "מדיניות פרטיות, תנאי שימוש ואי־אחריות" else "Privacy policy, terms of use & disclaimer",
+            subtitle = if (hebrew) {
+                "מה מנעול אוספת, הרשאות רגישות, אחריות המשתמש והמנהל, מחיקת חשבון ונתונים. הטקסט המלא בתוך האפליקציה, גם בלי אינטרנט."
+            } else {
+                "What Manul collects, sensitive permissions, user and admin responsibility, account and data deletion. Full text in the app, offline too."
+            },
+            icon = "§",
+            vectorIcon = Icons.Default.Shield,
+            onClick = onPrivacyTerms,
+        )
+    }
+}
+
+@Composable
+private fun PrivacyTermsScreen(hebrew: Boolean, onBack: () -> Unit) {
+    val sections: List<Pair<String, String>> = if (hebrew) listOf(
+        "מדיניות פרטיות" to "מנעול היא כלי ניהול וחסימה למכשיר. רוב ההגדרות, הרשימות, לוחות הזמנים והאזורים נשמרים במכשיר עצמו. אם הופעל ניהול מרחוק, נשלחים לשרת רק הנתונים הדרושים לצימוד ולניהול המכשיר שהמנהל אישר, כגון מזהה מכשיר, שם תצוגה והגדרות ניהול. דוחות שגיאה נשלחים רק אם ניתנה הסכמה, וכוללים גרסה, רמת Android, מסך, פעולה וסוג שגיאה מטוהרים — בלי סיסמאות, בלי תוכן שיחות ובלי כתובות שהמשתמש ניסה לפתוח. מנעול אינה מוכרת מידע אישי ואינה משתמשת בו לפרסום.",
+        "הרשאות רגישות — למה הן נדרשות" to "מנהל מערכת / בעל מכשיר: חסימה, הסתרה והשבתה של אפליקציות ומדיניות מכשיר. נגישות: שמירה על מסכי הגדרות וחסימות שהמנהל הפעיל. VPN מקומי: סינון DNS במכשיר עצמו; התעבורה אינה עוברת דרך שרת VPN חיצוני של מנעול. מיקום: רק אם הופעל אזור מיקום, כדי לדעת אם המכשיר בתוך האזור שהוגדר. התראות, Bluetooth, NFC ומצלמה: רק לתכונות שהמנהל הפעיל. כל הרשאה אפשר לכבות בהגדרות Android, אך כיבויה עלול להשבית את ההגנה התלויה בה.",
+        "תנאי שימוש ואחריות" to "השימוש במנעול הוא באחריות המשתמש והמנהל שהתקין אותה. המנהל אחראי לקבל הסכמה מהמשתמש במכשיר, או להיות מוסמך כדין לנהל אותו (למשל הורה, אפוטרופוס או בעל המכשיר). אין להשתמש במנעול למעקב, כפייה או פגיעה בפרטיות של אדם אחר שלא כדין. המנהל אחראי לשמור את סיסמת המנהל, לבדוק הגדרות לפני הפעלה, ולוודא דרך יציאה ושחזור לפני הפעלת קיוסק, מרחב שני או חסימות חזקות.",
+        "אי־אחריות" to "מנעול ניתנת כמות שהיא (AS IS), בלי אחריות מכל סוג, מפורשת או משתמעת, לרבות התאמה למטרה מסוימת או פעולה רציפה בלי תקלות. יצרן Android, יצרן המכשיר ועדכוני מערכת יכולים לשנות התנהגות, ומנעול אינה יכולה להבטיח חסימה מוחלטת בכל מכשיר ובכל מצב. במידה המרבית שהחוק מאפשר, המפתח לא יישא באחריות לנזק ישיר או עקיף, אובדן נתונים, נעילת מכשיר או אובדן גישה הנובעים מהשימוש, מהגדרה שגויה או מאובדן סיסמה. אין באמור לגרוע מזכויות שאי אפשר לוותר עליהן לפי חוק.",
+        "מחיקת חשבון ונתונים" to "אם נוצר חשבון ניהול מרחוק, אפשר לנתק את המכשיר מהניהול בתוך האפליקציה; הניתוק מוחק את רישום המכשיר מהשרת. למחיקת חשבון מלאה ונתוניו יש לפנות למפתח בכתובת הדוא״ל שבחנות האפליקציות או במסך העדכונים, והמחיקה תבוצע בתוך זמן סביר. נתונים מקומיים נמחקים עם הסרת האפליקציה או ניקוי הנתונים שלה בהגדרות Android, בכפוף למגבלות בעל המכשיר שהמנהל הפעיל.",
+        "שינויים ויצירת קשר" to "המדיניות והתנאים יכולים להתעדכן; הנוסח המחייב הוא הנוסח המוצג באפליקציה בגרסה המותקנת. שאלות על פרטיות, מחיקת נתונים או תנאי השימוש: דרך כתובת הדוא״ל של המפתח בחנות האפליקציות.",
+    ) else listOf(
+        "Privacy policy" to "Manul is a device management and blocking tool. Most settings, lists, schedules and zones stay on the device. If remote management is enabled, only the data needed to pair and manage the approved device is sent to the server, such as a device identifier, display name and management settings. Error reports are sent only with consent and contain sanitized version, Android level, screen, action and error type — no passwords, no conversation content and no addresses the user tried to open. Manul does not sell personal data or use it for advertising.",
+        "Sensitive permissions — why they are needed" to "Device admin / device owner: blocking, hiding and disabling apps and device policy. Accessibility: guarding Settings screens and blocks the admin enabled. Local VPN: on-device DNS filtering; traffic does not pass through a Manul external VPN server. Location: only if a location zone is enabled, to know whether the device is inside the defined zone. Notifications, Bluetooth, NFC and camera: only for features the admin enabled. Any permission can be turned off in Android Settings, but doing so may disable the protection that depends on it.",
+        "Terms of use and responsibility" to "Use of Manul is the responsibility of the user and the admin who installed it. The admin is responsible for obtaining the device user's consent or being legally authorized to manage the device (for example a parent, guardian or device owner). Manul must not be used for unlawful tracking, coercion or invasion of another person's privacy. The admin is responsible for keeping the admin password, checking settings before enabling them, and verifying an exit and recovery path before enabling kiosk, second space or strong blocks.",
+        "Disclaimer" to "Manul is provided AS IS, without warranty of any kind, express or implied, including fitness for a particular purpose or uninterrupted operation. Android, the device maker and system updates can change behavior, and Manul cannot guarantee absolute blocking on every device and in every state. To the maximum extent permitted by law, the developer is not liable for direct or indirect damage, data loss, device lockout or loss of access arising from use, misconfiguration or a lost password. Nothing here limits rights that cannot be waived by law.",
+        "Account and data deletion" to "If a remote-management account was created, the device can be disconnected from management inside the app; disconnecting deletes the device record from the server. For full account and data deletion, contact the developer at the email address in the app store listing or the updates screen, and deletion will be performed within a reasonable time. Local data is deleted when the app is uninstalled or its data is cleared in Android Settings, subject to device-owner limits the admin enabled.",
+        "Changes and contact" to "This policy and these terms may be updated; the binding text is the one shown in the installed app version. Questions about privacy, data deletion or terms: via the developer email address in the app store listing.",
+    )
+    PageShell(
+        if (hebrew) "מדיניות פרטיות ותנאי שימוש" else "Privacy policy & terms",
+        if (hebrew) "חזרה" else "Back",
+        onBack,
+    ) {
+        sections.forEach { (title, body) ->
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -7048,13 +7159,25 @@ private fun ManulButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     icon: ImageVector? = null,
+    selected: Boolean? = null,
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.controllerActivation(onClick).focusRing().focusable(),
         shape = ManulShapes.small,
-        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected == false) {
+                MaterialTheme.colorScheme.surfaceVariant
+            } else {
+                MaterialTheme.colorScheme.primary
+            },
+            contentColor = if (selected == false) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.onPrimary
+            },
+        ),
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -7137,8 +7260,8 @@ private fun InfoSheet(
         Text(strings.languageTitle, fontWeight = FontWeight.SemiBold)
         Text(strings.languageDescription, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ManulButton("עברית", onClick = { onLanguage(true) }, modifier = Modifier.weight(1f), enabled = !hebrew)
-            ManulButton("English", onClick = { onLanguage(false) }, modifier = Modifier.weight(1f), enabled = hebrew)
+            ManulButton(if (hebrew) "✓ עברית" else "עברית", onClick = { onLanguage(true) }, modifier = Modifier.weight(1f), selected = hebrew)
+            ManulButton(if (!hebrew) "✓ English" else "English", onClick = { onLanguage(false) }, modifier = Modifier.weight(1f), selected = !hebrew)
         }
     }
 
@@ -7172,13 +7295,13 @@ private fun InfoSheet(
                 if (updateChannel == UpdateChannel.STABLE && hebrew) "✓ יציב (נבחר)" else strings.stableChannel,
                 onClick = { onUpdateChannel(UpdateChannel.STABLE) },
                 modifier = Modifier.weight(1f),
-                enabled = updateChannel != UpdateChannel.STABLE,
+                selected = updateChannel == UpdateChannel.STABLE,
             )
             ManulButton(
                 if (updateChannel == UpdateChannel.PREBUILD && hebrew) "✓ בדיקה מוקדמת (נבחר)" else strings.prebuildChannel,
                 onClick = { onUpdateChannel(UpdateChannel.PREBUILD) },
                 modifier = Modifier.weight(1f),
-                enabled = updateChannel != UpdateChannel.PREBUILD,
+                selected = updateChannel == UpdateChannel.PREBUILD,
             )
         }
     }

@@ -108,7 +108,7 @@ internal object RemoteSettingsMirror {
         add(Entry("launcher_multi_columns", LAUNCHER_HE, LAUNCHER_EN, "עמודות בקיוסק מרובה", "Multi-kiosk columns",
             "stage9_multi_columns", kind = Kind.INT, defaultInt = 3, intRange = 2..4))
         add(Entry("launcher_wallpaper", LAUNCHER_HE, LAUNCHER_EN, "רקע לאונצ'ר (0–7)", "Launcher wallpaper (0–7)",
-            "stage9_wallpaper", kind = Kind.INT, defaultInt = 0, intRange = 0..7))
+            "stage9_wallpaper", kind = Kind.INT, defaultInt = 0, intRange = 0..11))
         add(Entry("launcher_website", LAUNCHER_HE, LAUNCHER_EN, "אתר קיוסק", "Kiosk website",
             "stage9_website_url", kind = Kind.STRING))
         add(Entry("launcher_global_landscape", LAUNCHER_HE, LAUNCHER_EN, "נוף גלובלי", "Global landscape",
@@ -536,30 +536,52 @@ internal object RemoteSettingsMirror {
         val admin = manulAdminComponent(context)
         val previousPackage = dpm.getAlwaysOnVpnPackage(admin)
         val previousPref = readBoolean(preferences, entry)
+        val previousLockdown = runCatching {
+            dpm.isAlwaysOnVpnLockdownEnabled(admin)
+        }.getOrDefault(false)
         if (enabled && !preferences.contains("always_on_vpn_restore_package")) {
             check(
                 preferences.edit()
                     .putString("always_on_vpn_restore_package", previousPackage ?: "")
+                    .putBoolean("always_on_vpn_restore_lockdown", previousLockdown)
                     .commit(),
             ) { "Could not save the original always-on VPN package." }
         }
         val restorePackage = preferences.getString("always_on_vpn_restore_package", "")
             ?.takeIf { it.isNotBlank() }
+        val restoreLockdown = restorePackage != null &&
+            preferences.getBoolean("always_on_vpn_restore_lockdown", false)
         try {
             dpm.setAlwaysOnVpnPackage(
                 admin,
                 if (enabled) context.packageName else restorePackage,
-                false,
+                // Lockdown only in Strict (all traffic in tunnel);
+                // disabling restores the snapshot exactly.
+                if (enabled) {
+                    ManulVpnLockSupport.desiredAlwaysOnLockdown(
+                        alwaysOn = true,
+                        strictNetFree = preferences.getBoolean(
+                            DnsFilterPolicy.PREF_STRICT_NETFREE, false,
+                        ),
+                    )
+                } else {
+                    restoreLockdown
+                },
             )
             val actual = dpm.getAlwaysOnVpnPackage(admin)
             check(actual == if (enabled) context.packageName else restorePackage) {
                 "Android did not apply the always-on VPN policy."
             }
             val editor = preferences.edit().putBoolean(entry.preferenceKey, enabled)
-            if (!enabled) editor.remove("always_on_vpn_restore_package")
+            if (!enabled) {
+                editor.remove("always_on_vpn_restore_package")
+                    .remove("always_on_vpn_restore_lockdown")
+            }
             check(editor.commit()) { "Could not save mirrored setting ${entry.id}." }
         } catch (error: Exception) {
-            runCatching { dpm.setAlwaysOnVpnPackage(admin, previousPackage, false) }
+            runCatching {
+                dpm.setAlwaysOnVpnPackage(admin, previousPackage, previousLockdown)
+            }
             runCatching {
                 preferences.edit().putBoolean(entry.preferenceKey, previousPref).commit()
             }

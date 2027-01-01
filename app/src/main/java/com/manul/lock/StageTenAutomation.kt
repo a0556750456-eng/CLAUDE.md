@@ -56,6 +56,97 @@ internal object StageTenAutomation {
                     ?: TimeLocationPriority.LOCATION_STRONGER.name,
             )
         }.getOrDefault(TimeLocationPriority.LOCATION_STRONGER)
+
+    /** Location side right now: only groups whose condition is met govern. */
+    private data class ZoneState(
+        /** Places proven inside and inside their active days/hours. */
+        val activeZones: List<GeofenceZoneEntity>,
+        val governedPackages: Set<String>,
+        /** "Open in this zone" permit packages, inside only. */
+        val openPackages: Set<String>,
+        /** Representative rows of met "closed in this zone" groups. */
+        val blockingGroups: List<GeofenceZoneEntity>,
+    )
+
+    private fun zoneState(
+        app: ManulApplication,
+        zones: List<GeofenceZoneEntity>,
+        preferences: android.content.SharedPreferences,
+        now: Instant,
+        zoneId: ZoneId,
+    ): ZoneState {
+        val provenIds = preferences.getStringSet(
+            GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+        ).orEmpty()
+        // Cellular evidence never proves entry: matching cells do not
+        // add a zone (a legacy cellular entry is cancelled by simply
+        // not counting it). Its only use is a drastic exit from a
+        // GPS-proven inside state when every captured cell is gone.
+        // No readable cells is UNKNOWN and changes nothing.
+        val cellCandidates = zones.filter { place ->
+            place.id in provenIds &&
+                preferences.getBoolean(CellZoneManager.enabledKey(place.effectiveGroupId), false)
+        }
+        val drasticExitIds = if (cellCandidates.isEmpty()) {
+            emptySet()
+        } else {
+            val currentCells = runCatching { CellZoneManager.currentCells(app) }
+                .getOrDefault(emptySet())
+            cellCandidates.filter { place ->
+                CellZoneManager.isDrasticExit(
+                    preferences.getStringSet(
+                        CellZoneManager.prefKey(place.effectiveGroupId), emptySet(),
+                    ).orEmpty(),
+                    currentCells,
+                )
+            }.mapTo(mutableSetOf()) { it.id }
+        }
+        val activeZoneIds = provenIds - drasticExitIds
+        if (drasticExitIds.isNotEmpty()) {
+            // Delta under the same lock transitions use: writing the
+            // whole snapshot here lost a concurrent proven entry.
+            synchronized(GeofenceTransitionReceiver.activeZonesLock) {
+                val fresh = preferences.getStringSet(
+                    GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet(),
+                ).orEmpty()
+                preferences.edit()
+                    .putStringSet(
+                        GeofenceTransitionReceiver.ACTIVE_ZONES,
+                        fresh - drasticExitIds,
+                    )
+                    .apply()
+            }
+            app.recordLog("INFO", "יציאה מאזור מיקום לפי סלולר: כל התאים שנשמרו נעלמו")
+        }
+        val dateTime = now.atZone(zoneId)
+        val groups = zones.groupBy { it.effectiveGroupId }.values.toList()
+        val conditionMet = groups.map { group ->
+            group.any { it.isConditionMetAt(activeZoneIds, dateTime) }
+        }
+        val decision = resolveZoneGroups(
+            groups.mapIndexed { index, group ->
+                val first = group.first()
+                ZoneGroupInput(
+                    packages = first.packageNames.parsePackageList(),
+                    appPolicy = runCatching {
+                        ScheduledAppPolicy.valueOf(first.appPolicy)
+                    }.getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE),
+                    conditionMet = conditionMet[index],
+                )
+            },
+        )
+        return ZoneState(
+            activeZones = zones.filter { it.isConditionMetAt(activeZoneIds, dateTime) },
+            governedPackages = decision.governedPackages,
+            openPackages = decision.openPackages,
+            blockingGroups = groups.filterIndexed { index, group ->
+                conditionMet[index] &&
+                    runCatching { ScheduledAppPolicy.valueOf(group.first().appPolicy) }
+                        .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE) ==
+                    ScheduledAppPolicy.BLOCK_DURING_RANGE
+            }.map { it.first() },
+        )
+    }
     const val PREF_SHABBAT_PRESET_ID = "stage10_shabbat_preset_id"
     private const val PREF_LEGACY_SHABBAT_CLEANED = "stage10_legacy_shabbat_cleaned"
     // Last automation failures, shown in StageTenScreen instead of only
@@ -105,23 +196,11 @@ internal object StageTenAutomation {
         }.filter { !it.enabled || (it.days.isNotEmpty() && it.ranges.isNotEmpty()) }
         val schedule = resolveWeeklySchedules(schedules, now, zone)
         val zones = app.database.geofenceZoneDao().getAll().filter { it.enabled }
-        val geofenceActiveIds = preferences.getStringSet(GeofenceTransitionReceiver.ACTIVE_ZONES, emptySet()).orEmpty()
-        // Cellular-only zones: match serving/neighbour cells captured for
-        // the group. No Wi-Fi is consulted. Android may return no cell
-        // identity while device Location is off on some models; regular
-        // geofence zones above remain the fallback.
-        val currentCells = CellZoneManager.currentCells(app)
-        val cellActiveIds = if (currentCells.isEmpty()) emptySet() else zones.filter { zone ->
-            preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false) &&
-                preferences.getStringSet(CellZoneManager.prefKey(zone.effectiveGroupId), emptySet())
-                    .orEmpty().any { it in currentCells }
-        }.map { it.id }.toSet()
-        val activeZoneIds = geofenceActiveIds + cellActiveIds
-        // A zone inside its geofence only applies during its optional
-        // active-hours window; with the toggle off it applies always.
-        val activeZones = zones.filter {
-            it.id in activeZoneIds && it.isActiveAt(now.atZone(zone))
-        }
+        // Proven inside (GPS only, kept through UNKNOWN) and inside
+        // active days/hours is the only state that governs, blocks or
+        // permits. Outside, a zone waits silently.
+        val zoneState = zoneState(app, zones, preferences, now, zone)
+        val activeZones = zoneState.activeZones
         val activePresetIds = schedule.activePresetIds.toMutableSet()
         activeZones.mapNotNullTo(activePresetIds) { it.presetId }
         preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE)
@@ -166,8 +245,18 @@ internal object StageTenAutomation {
             presetById[preferences.getLong(PREF_ACTIVE_PRESET_ID, Long.MIN_VALUE)]?.homeMode
         } else null
         val quotaDecision = try {
-            evaluateQuotas(app, now, zone).also {
-                if (preferences.contains(PREF_QUOTA_ERROR)) {
+            evaluateQuotas(app, now, zone).also { decision ->
+                // A malformed quota is skipped, never fatal to the
+                // others, but it must stay visible instead of silently
+                // not enforcing.
+                if (decision.invalidRuleIds.isNotEmpty()) {
+                    preferences.edit().putString(
+                        PREF_QUOTA_ERROR,
+                        "מכסת זמן יומית פגומה דולגה (מזהים: " +
+                            decision.invalidRuleIds.sorted().joinToString() +
+                            "); שאר המכסות ממשיכות לפעול. תקנו או מחקו אותה.",
+                    ).apply()
+                } else if (preferences.contains(PREF_QUOTA_ERROR)) {
                     preferences.edit().remove(PREF_QUOTA_ERROR).apply()
                 }
             }
@@ -187,9 +276,10 @@ internal object StageTenAutomation {
             preferences.edit().putString(PREF_QUOTA_ERROR, message).apply()
             QuotaDecision(emptyMap(), emptySet(), now.plusSeconds(300))
         }
-        // Geofence registration first: if it fails, the recorded active
-        // zones are stale, so zone enforcement is dropped (and the
-        // failure is a visible state) instead of enforcing old zones.
+        // Geofence registration is retried here. A failure is UNKNOWN,
+        // not proof of exit: the proven zone state above stays in
+        // force, the failure is a visible state, and registration is
+        // retried below instead of erasing the state.
         var geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
         if (!skipGeofenceRegistration) {
             try {
@@ -208,46 +298,22 @@ internal object StageTenAutomation {
                 preferences.edit().putString(PREF_GEOFENCE_ERROR, message).apply()
             }
         }
-        // Same two choices as weekly schedules, per zone group: block
-        // inside the zone, or allow only inside it (blocked outside).
-        // Unknown location (registration failure) enforces nothing.
-        val zoneGroups = zones.groupBy { it.effectiveGroupId }.values
-        val placeActiveGroupIds = zones.filter { it.id in activeZoneIds }
-            .mapTo(mutableSetOf()) { it.effectiveGroupId }
-        val blockingZones = zoneGroups.map { it.first() }.filter { zone ->
-            // Cell-only groups do not depend on geofence registration.
-            val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(zone.effectiveGroupId), false)
-            if (geofenceFailed && !cellOnly) return@filter false
-            // Cellular-only with no readable cells: place is unknown,
-            // so it must neither block nor suppress a schedule that is
-            // inside its hours.
-            if (cellOnly && currentCells.isEmpty()) return@filter false
-            // Outside the active-hours window the zone enforces nothing,
-            // in both policies (allow-only must not block at night).
-            if (!zone.isActiveAt(now.atZone(ZoneId.systemDefault()))) return@filter false
-            val policy = runCatching { ScheduledAppPolicy.valueOf(zone.appPolicy) }
-                .getOrDefault(ScheduledAppPolicy.BLOCK_DURING_RANGE)
-            when (policy) {
-                ScheduledAppPolicy.BLOCK_DURING_RANGE -> zone.effectiveGroupId in placeActiveGroupIds
-                ScheduledAppPolicy.ALLOW_ONLY_DURING_RANGE -> zone.effectiveGroupId !in placeActiveGroupIds
-            }
-        }
+        // Same two choices as weekly schedules, per zone group:
+        // "closed in this zone" blocks only inside, "open in this
+        // zone" is a permit only inside. Outside both wait silently
+        // and govern nothing, so schedules apply in full there.
+        val blockingZones = zoneState.blockingGroups
+        // A met permit wins over a met zone block for the same app,
+        // mirroring the clock side.
         val rawZoneSuspendedPackages = blockingZones
             .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrDefault(ScheduledAppAction.DISABLE) == ScheduledAppAction.DISABLE }
-            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() } -
+            zoneState.openPackages
         val rawZoneHiddenPackages = blockingZones
             .filter { runCatching { ScheduledAppAction.valueOf(it.appAction) }.getOrNull() == ScheduledAppAction.HIDE }
-            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
-        // A zone group is in force (governs its packages) only when it
-        // was actually evaluated above: enabled, inside its active
-        // days/hours, and location is known (or cellular-only). Outside
-        // its hours or on registration failure it governs nothing, so
-        // schedules keep applying in full.
-        val zoneGovernedPackages = zoneGroups.map { it.first() }.filter { group ->
-            val cellOnly = preferences.getBoolean(CellZoneManager.enabledKey(group.effectiveGroupId), false)
-            val placeKnown = if (cellOnly) currentCells.isNotEmpty() else !geofenceFailed
-            placeKnown && group.isActiveAt(now.atZone(zone))
-        }.flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
+            .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() } -
+            zoneState.openPackages
+        val zoneGovernedPackages = zoneState.governedPackages
         val priority = timeLocationPriority(preferences)
         val priorityDecision = resolveTimeLocationPriority(
             priority = priority,
@@ -260,17 +326,18 @@ internal object StageTenAutomation {
         )
         val zoneSuspendedPackages = priorityDecision.zoneSuspendedPackages
         val zoneHiddenPackages = priorityDecision.zoneHiddenPackages
-        // Automatic open truly opens inside its clock window, right
-        // now -- except where location is stronger and an in-force
-        // zone governs the same app: there the zone alone decides
-        // open or closed, and the clock must not reopen a zone-closed
-        // app or keep a zone-open app disabled. Publish only that
-        // effective open set before any source is applied, so
-        // suspension reconciliation drops these packages from every
-        // source, and unhide them below.
-        val effectiveOpenPackages = effectiveOpenWindowPackages(
+        // A met permit truly opens right now -- inside its hours or
+        // inside its zone -- except where the stronger side's
+        // condition is also met and blocks the same app: there the
+        // stronger side alone decides. Publish only that effective
+        // open set before any source is applied, so suspension
+        // reconciliation drops these packages from every source, and
+        // unhide them below.
+        val effectiveOpenPackages = resolveOpenPermitPackages(
             priority = priority,
-            openPackages = schedule.openPackages,
+            scheduleOpenPackages = schedule.openPackages,
+            zoneOpenPackages = zoneState.openPackages,
+            scheduleGovernedPackages = schedule.governedPackages,
             zoneGovernedPackages = zoneGovernedPackages,
         )
         val previousOpenPackages = preferences.getStringSet(
@@ -528,8 +595,20 @@ internal object StageTenAutomation {
             }
         } else null
         synchronized(ManulHomeLauncher) {
+            val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
+            val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
+            val overrideMode = preferences.getString(ManulHomeLauncher.HOME_EXIT_OVERRIDE_MODE, null)
+            val scheduledMode = guardedHome?.name
+            val newHome = ManulHomeLauncher.scheduledHomeAfterExit(
+                scheduledMode, exitingHome, overrideMode,
+            )
+            // Scheduled app list belongs to the scheduled layer only:
+            // after an admin exit of that window it must not leak into
+            // the manual mode underneath.
             val overlayEditor = preferences.edit()
-            if (scheduledLauncherApps != null) {
+            if (scheduledLauncherApps != null && newHome != null &&
+                newHome == scheduledMode
+            ) {
                 overlayEditor
                     .putString(PREF_SCHEDULED_LAUNCHER_MODE, guardedHome?.name)
                     .putStringSet(PREF_SCHEDULED_LAUNCHER_APPS, scheduledLauncherApps)
@@ -539,13 +618,6 @@ internal object StageTenAutomation {
                     .remove(PREF_SCHEDULED_LAUNCHER_APPS)
             }
             check(overlayEditor.commit()) { "Could not save scheduled launcher apps." }
-            val oldHome = preferences.getString(ManulHomeLauncher.SCHEDULED_HOME_MODE, null)
-            val exitingHome = preferences.getBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
-            val overrideMode = preferences.getString(ManulHomeLauncher.HOME_EXIT_OVERRIDE_MODE, null)
-            val scheduledMode = guardedHome?.name
-            val newHome = ManulHomeLauncher.scheduledHomeAfterExit(
-                scheduledMode, exitingHome, overrideMode,
-            )
             // The override ends with its own window: once that window is
             // gone, or a different scheduled mode takes over, clear it so
             // the next window applies normally.
@@ -588,12 +660,14 @@ internal object StageTenAutomation {
                             app.startActivity(ManulHomeLauncher.launcherIntent(app))
                         }
                     }
+                    // Window end: a manual mode underneath was already
+                    // handled by reconcile (active). With none, the
+                    // regular launcher switch decides: on -> Manul Home
+                    // takes over again; off -> original Home. A timed
+                    // window never cancels either switch.
+                    ManulHomeLauncher.applyRegularHomeIfDesired(app, preferences) -> Unit
                     ManulHomeLauncher.isDefaultHome(app) -> {
-                        // Window end, no manual mode underneath: owner
-                        // restore already ran; without ownership open the
-                        // exact Home selection instead of leaving Manul
-                        // default behind the stock launcher.
-                        ManulHomeLauncher.goHomeAfterExit(app)
+                        ManulHomeLauncher.goHomeAfterExit(app, preferences)
                     }
                     !MainActivity.settingsVisible -> {
                         app.startActivity(ManulHomeLauncher.stockHomeIntent(app))
@@ -621,39 +695,30 @@ internal object StageTenAutomation {
         val now = Instant.now()
         val decision = resolveWeeklySchedules(schedules, now, ZoneId.systemDefault())
         // Respect time-vs-location priority in the immediate reconcile
-        // too: with location stronger, a schedule must not re-block a
-        // package an in-force zone governs. The full refresh that
-        // follows recomputes the zone side itself.
+        // too. A side governs only while its condition is met: with
+        // location stronger, a schedule must not re-block a package a
+        // met zone governs, and a met zone permit opens now. The full
+        // refresh that follows recomputes the zone side itself.
         val preferences = app.securePreferences
-        val zoneGoverned = if (
-            timeLocationPriority(preferences) == TimeLocationPriority.LOCATION_STRONGER
-        ) {
-            val geofenceFailed = preferences.contains(PREF_GEOFENCE_ERROR)
-            val currentCells = runCatching { CellZoneManager.currentCells(app) }
-                .getOrDefault(emptySet())
-            app.database.geofenceZoneDao().getAll().filter { it.enabled }
-                .groupBy { it.effectiveGroupId }.values.map { it.first() }
-                .filter { zone ->
-                    val cellOnly = preferences.getBoolean(
-                        CellZoneManager.enabledKey(zone.effectiveGroupId), false,
-                    )
-                    val placeKnown = if (cellOnly) {
-                        currentCells.isNotEmpty()
-                    } else {
-                        !geofenceFailed
-                    }
-                    placeKnown &&
-                        zone.isActiveAt(now.atZone(ZoneId.systemDefault()))
-                }
-                .flatMapTo(mutableSetOf()) { it.packageNames.parsePackageList() }
-        } else emptySet()
-        val overlap = decision.governedPackages intersect zoneGoverned
-        // Same priority for the immediate path: an open clock window
-        // opens now, but never over a stronger in-force zone.
-        val effectiveOpenPackages = effectiveOpenWindowPackages(
-            priority = timeLocationPriority(preferences),
-            openPackages = decision.openPackages,
-            zoneGovernedPackages = zoneGoverned,
+        val priority = timeLocationPriority(preferences)
+        val zoneState = zoneState(
+            app,
+            app.database.geofenceZoneDao().getAll().filter { it.enabled },
+            preferences,
+            now,
+            ZoneId.systemDefault(),
+        )
+        val overlap = if (priority == TimeLocationPriority.LOCATION_STRONGER) {
+            decision.governedPackages intersect zoneState.governedPackages
+        } else {
+            emptySet()
+        }
+        val effectiveOpenPackages = resolveOpenPermitPackages(
+            priority = priority,
+            scheduleOpenPackages = decision.openPackages,
+            zoneOpenPackages = zoneState.openPackages,
+            scheduleGovernedPackages = decision.governedPackages,
+            zoneGovernedPackages = zoneState.governedPackages,
         )
         val previousOpen = preferences.getStringSet(
             "stage10_open_window_packages", emptySet(),

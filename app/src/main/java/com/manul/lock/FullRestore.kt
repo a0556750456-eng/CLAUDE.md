@@ -156,6 +156,19 @@ internal data class FullRestoreReport(
      * is not a Profile Owner (profile ownership cannot be released here).
      */
     val canDeactivate: Boolean get() = criticalFailures.isEmpty() && !profileOwner
+
+    /**
+     * Fully clean: no failed/partial step and nothing left for
+     * manual action. A restore can allow deactivation yet not be
+     * clean (e.g. special access Android cannot remove itself);
+     * that must never be logged/reported as plain success (#129).
+     * SKIPPED (the honest-limits note) does not dirty a restore.
+     */
+    val isClean: Boolean
+        get() = manualActions.isEmpty() && steps.none {
+            it.status == FullRestoreStatus.FAILED ||
+                it.status == FullRestoreStatus.PARTIAL
+        }
 }
 
 private class FullRestoreSkip(val detail: String) : Exception(detail)
@@ -240,6 +253,10 @@ internal object FullRestore {
         SettingRestrictionSource.REMOTE_PROTECTION,
         SettingRestrictionSource.HOTSPOT,
         SettingRestrictionSource.LOCATION_ZONES,
+        // Automatic VPN-settings lock claimed while filtering ran;
+        // clearing the source releases only Manul's claim, a manual
+        // or external DISALLOW_CONFIG_VPN stays untouched.
+        SettingRestrictionSource.VPN_FILTERING,
     )
 
     /**
@@ -653,7 +670,11 @@ internal object FullRestore {
                     val restorePackage = preferences
                         .getString("always_on_vpn_restore_package", "")
                         ?.takeIf { it.isNotBlank() && it != appContext.packageName }
-                    dpm.setAlwaysOnVpnPackage(admin, restorePackage, false)
+                    // Exact restore: the previous package's lockdown
+                    // too, not a hardcoded false.
+                    val restoreLockdown = restorePackage != null &&
+                        preferences.getBoolean("always_on_vpn_restore_lockdown", false)
+                    dpm.setAlwaysOnVpnPackage(admin, restorePackage, restoreLockdown)
                     check(dpm.getAlwaysOnVpnPackage(admin) == restorePackage) {
                         t("Android לא שחרר את Always-on VPN של מנעול.", "Android did not release Manul's Always-on VPN.")
                     }
@@ -695,6 +716,13 @@ internal object FullRestore {
             check(editor.commit()) {
                 t("לא ניתן לשמור את כיבוי הסינון.", "Could not save DNS filter shutdown.")
             }
+            // Release the automatic VPN-settings lock with the
+            // filters (only Manul's filtering claim; a manual or
+            // external DISALLOW_CONFIG_VPN is not touched). The
+            // restrictions step clears the source again and verifies.
+            SettingPolicyEnforcementManager.setVpnFilteringRestriction(
+                appContext, filteringEnabled = false,
+            )
             runCatching {
                 appContext.startService(
                     Intent(appContext, ManulVpnService::class.java)
@@ -729,16 +757,11 @@ internal object FullRestore {
         //    The stock Home is not launched yet, so the report stays visible.
         steps += step("launcher_kiosk", "לאונצ'ר, קיוסק ומסך בית מקורי", "Launcher, kiosk and original Home", true) {
             val wasActive = ManulHomeLauncher.isActive(preferences)
-            check(
-                preferences.edit()
-                    .putBoolean(ManulHomeLauncher.SINGLE_KIOSK_ACTIVE, false)
-                    .putBoolean(ManulHomeLauncher.MULTI_KIOSK_ACTIVE, false)
-                    .putBoolean(ManulHomeLauncher.CONSOLE_ENABLED, false)
-                    .putBoolean(ManulHomeLauncher.HOME_EXIT_OVERRIDE, false)
-                    .remove(ManulHomeLauncher.SCHEDULED_HOME_MODE)
-                    .putBoolean("stage9_status_bar_disabled", false)
-                    .commit(),
-            ) { t("לא ניתן לשמור את יציאת הקיוסק.", "Could not save kiosk exit.") }
+            // Full restore is the one explicit all-layers-off path:
+            // scheduled, manual stack, regular switch and separate
+            // Home desired all clear, so reconcile restores the
+            // original Home and asserts nothing back.
+            ManulHomeLauncher.clearAllLauncherLayers(appContext, preferences)
             // reconcile() restores the remembered original Home (Device
             // Owner), removes only Manul-owned Lock Task packages and
             // broadcasts stop-lock-task to Manul Home. The HOME
@@ -769,7 +792,10 @@ internal object FullRestore {
             check(!ManulHomeLauncher.isActive(preferences)) {
                 t("מצב לאונצ'ר של מנעול עדיין פעיל.", "A Manul Home mode is still active.")
             }
-            if (ManulHomeLauncher.isDefaultHome(appContext)) {
+            if (ManulHomeLauncher.isDefaultHome(appContext) ||
+                ManulHomeLauncher.currentHomePackage(appContext) ==
+                ManulHomeLauncher.SEPARATE_HOME_PACKAGE
+            ) {
                 // Without ownership Android cannot hand Home back silently.
                 // Open the exact selection screen now (plus the full-screen
                 // prompt if background start is blocked), then fail this
@@ -778,7 +804,11 @@ internal object FullRestore {
                 // still the default.
                 runCatching { ManulHomeLauncher.openNormalHomeSelection(context) }
             }
-            check(!ManulHomeLauncher.isDefaultHome(appContext)) {
+            check(
+                !ManulHomeLauncher.isDefaultHome(appContext) &&
+                    ManulHomeLauncher.currentHomePackage(appContext) !=
+                    ManulHomeLauncher.SEPARATE_HOME_PACKAGE,
+            ) {
                 t(
                     "מנעול עדיין מוגדרת כמסך הבית. נפתח מסך בחירת מסך הבית של Android; בחרו את מסך הבית הרגיל ונסו שוב.",
                     "Manul is still the default Home app. Android Home selection was opened; choose the normal Home app and retry.",
@@ -1495,8 +1525,14 @@ internal object FullRestore {
             manualActions.distinctBy { it.id },
         )
         (appContext as? ManulApplication)?.recordLog(
-            if (report.canDeactivate) "INFO" else "ERROR",
-            "שחזור מלא לפני ביטול ניהול: " + steps.joinToString { "${it.id}=${it.status}" },
+            when {
+                report.isClean -> "INFO"
+                report.canDeactivate -> "WARN"
+                else -> "ERROR"
+            },
+            "שחזור מלא לפני ביטול ניהול: isClean=${report.isClean} " +
+                "canDeactivate=${report.canDeactivate} " +
+                steps.joinToString { "${it.id}=${it.status}" },
         )
         return report
     }

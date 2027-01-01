@@ -33,7 +33,8 @@ import java.util.concurrent.TimeUnit
  * A report contains only: app version, Android SDK level, screen,
  * action, error type, a sanitized message and sanitized stack frames
  * (class/method/file:line). No passwords, tokens, phone numbers, chat
- * content or precise location are ever included.
+ * content, precise location, URLs or domains the user tried to open
+ * are ever included.
  */
 internal object ErrorReporting {
     private const val PREFS = "manul_error_reporting"
@@ -45,6 +46,20 @@ internal object ErrorReporting {
     private const val MAX_PER_RUN = 5
     private const val MAX_PER_DAY = 20
     private val lock = Any()
+    private val DOMAIN_REGEX = Regex(
+        "(?U)(?i)\\b(?:[\\p{L}0-9](?:[\\p{L}0-9-]{0,61}[\\p{L}0-9])?\\.)+" +
+            "(?:[\\p{L}]{2,63}|xn--[a-z0-9-]{2,59})\\b",
+    )
+    private val CODE_NAME_PREFIXES = listOf(
+        "com.manul.", "android.", "androidx.", "java.", "javax.",
+        "kotlin.", "kotlinx.", "org.json.", "com.google.android.",
+        "com.android.",
+    )
+    private val FILE_EXTENSIONS = setOf(
+        "kt", "kts", "java", "class", "json", "xml", "txt", "log",
+        "apk", "aab", "properties", "gradle", "md", "png", "jpg",
+        "jpeg", "so", "dex",
+    )
 
     fun consent(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -81,9 +96,11 @@ internal object ErrorReporting {
         if (!consent(context)) return
         val type = error.javaClass.name
         val message = sanitize(error.message.orEmpty()).take(500)
-        val stack = error.stackTrace.take(40).joinToString("\n") { frame ->
-            "${frame.className}.${frame.methodName}(${frame.fileName ?: "?"}:${frame.lineNumber})"
-        }
+        val stack = sanitize(
+            error.stackTrace.take(40).joinToString("\n") { frame ->
+                "${frame.className}.${frame.methodName}(${frame.fileName ?: "?"}:${frame.lineNumber})"
+            },
+        )
         enqueueReport(context, screen, action, type, message, stack)
     }
 
@@ -155,9 +172,9 @@ internal object ErrorReporting {
                         .put("androidSdk", Build.VERSION.SDK_INT)
                         .put("screen", safeScreen)
                         .put("action", safeAction)
-                        .put("type", type.take(200))
+                        .put("type", sanitize(type).take(200))
                         .put("message", message)
-                        .put("stack", stack.take(6_000)),
+                        .put("stack", sanitize(stack).take(6_000)),
                 )
                 while (queue.length() > MAX_QUEUED) queue.remove(0)
             }
@@ -184,12 +201,43 @@ internal object ErrorReporting {
         text = text.replace(Regex("(?i)sb_(publishable|secret)_[A-Za-z0-9_-]+"), "[redacted]")
         text = text.replace(Regex("(?i)gh[pousr]_[A-Za-z0-9_]{20,}"), "[redacted]")
         text = text.replace(Regex("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"), "[redacted]")
+        // Network identifiers: hotspot/DNS/VPN logs carry client
+        // IP and MAC addresses, which identify a device/person.
+        text = text.replace(Regex("(?i)\\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\\b"), "[mac]")
+        text = text.replace(Regex("(?i)\\b(?:[0-9a-f]{4}\\.){2}[0-9a-f]{4}\\b"), "[mac]")
+        text = text.replace(Regex("(?i)::ffff:(?:\\d{1,3}\\.){3}\\d{1,3}"), "[ip]")
+        text = text.replace(Regex("(?i)\\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\\](?::\\d{1,5})?"), "[ip]")
+        text = text.replace(Regex("(?i)\\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\\b"), "[ip]")
+        text = text.replace(
+            Regex("(?i)\\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?(?![0-9a-z])"),
+            "[ip]",
+        )
+        text = text.replace(
+            Regex("(?i)(?<![0-9a-z:])::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*(?![0-9a-z])"),
+            "[ip]",
+        )
+        text = text.replace(Regex("\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d{1,5})?\\b"), "[ip]")
         // Personal data.
         text = text.replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[email]")
+        // URLs are removed whole, host included: the host is exactly
+        // the domain the user tried to open, which must never reach
+        // the error-report server.
+        text = text.replace(Regex("(?i)https?://\\S+"), "[url]")
+        // Bare domains too (DNS/VPN logs name the queried domain
+        // without a scheme). Code identifiers and file names are
+        // kept so stack traces stay useful; every other dotted name
+        // is treated as a domain someone tried to reach.
+        text = text.replace(DOMAIN_REGEX) { match ->
+            val value = match.value
+            val lower = value.lowercase()
+            when {
+                CODE_NAME_PREFIXES.any { lower.startsWith(it) } -> value
+                lower.substringAfterLast('.') in FILE_EXTENSIONS -> value
+                else -> "[domain]"
+            }
+        }
         text = text.replace(Regex("(?<!\\d)(\\+?\\d[\\d\\s-]{7,}\\d)(?!\\d)"), "[phone]")
         text = text.replace(Regex("-?\\d{1,3}\\.\\d{4,}"), "[coordinate]")
-        // URLs keep only scheme+host; paths/queries can carry identifiers.
-        text = text.replace(Regex("https?://([^/\\s?#]+)[^\\s]*"), "https://$1/[redacted]")
         // Local file paths can carry user names.
         text = text.replace(Regex("/(data|storage|home)/\\S+"), "/[path]")
         // Long opaque blobs (keys, hashes, encoded payloads).
