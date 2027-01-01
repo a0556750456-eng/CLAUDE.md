@@ -29,6 +29,7 @@ if [[ -s release/manul-home-experiment.apk ]]; then
   if adb logcat -d | grep -q 'FATAL EXCEPTION'; then
     echo "Manul Home crashed during emulator launch." >&2
     echo "::error::Manul Home FATAL EXCEPTION in logcat"
+    adb logcat -d -s AndroidRuntime:E | grep -A 25 'FATAL EXCEPTION' | head -30 | while IFS= read -r line; do echo "::error::$line"; done
     adb logcat -d -s AndroidRuntime:E
     failed=1
   fi
