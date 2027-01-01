@@ -40,10 +40,13 @@ class PocoLauncherModelTest {
             column = 0, spanX = 4, spanY = 2, widgetId = 42,
             widgetProvider = "com.example/.Widget", packageName = "com.example",
         )
-        val state = PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)!!
-        val decoded = PocoLauncherModel.decode(PocoLauncherModel.encode(state))!!
-        val item = decoded.item("widget:42")!!
-        assertEquals(widget.id, item.id)
+        val state = PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)
+        assertNotNull("add-stage", state)
+        val decoded = PocoLauncherModel.decode(PocoLauncherModel.encode(state!!))
+        assertNotNull("decode-stage", decoded)
+        val item = decoded!!.item("widget:42")
+        assertNotNull("item-stage", item)
+        assertEquals(widget.id, item!!.id)
         assertEquals(widget.kind, item.kind)
         assertEquals(widget.page, item.page)
         assertEquals(widget.row, item.row)
