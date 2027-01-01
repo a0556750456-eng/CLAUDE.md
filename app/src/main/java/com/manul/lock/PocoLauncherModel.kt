@@ -1068,8 +1068,8 @@ internal object PocoLauncherModel {
             // not hang or OOM Home (huge pageCount alone used to make
             // the display layout loop over every claimed page).
             require(array.length() <= MAX_ITEMS) { "Layout has too many items." }
-            fun bounded(value: String, max: Int): String? =
-                value.takeIf { it.isNotBlank() && it != "null" }?.take(max)
+            fun bounded(value: String?, max: Int): String? =
+                value?.takeIf { it.isNotBlank() && it != "null" }?.take(max)
             val items = buildList {
                 for (index in 0 until array.length()) {
                     val obj = array.optJSONObject(index) ?: continue
