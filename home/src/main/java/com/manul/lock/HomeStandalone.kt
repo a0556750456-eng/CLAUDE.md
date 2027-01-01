@@ -23,6 +23,14 @@ import java.util.Locale
  * and merge Manul's blocked state when Manul is present.
  */
 
+
+/** Standalone stand-in for Manul's generated BuildConfig, used by the
+ * shared PermanentHttps copy in the Home app. */
+internal object BuildConfig {
+    const val SUPABASE_URL = "https://gzhtftejgothblhahkqo.supabase.co"
+    const val VERSION_NAME = "home"
+}
+
 internal data class LauncherApp(
     val label: String,
     val packageName: String,

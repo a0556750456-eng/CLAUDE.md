@@ -106,6 +106,7 @@ dependencies {
 val syncSharedLauncher = tasks.register<Copy>("syncSharedLauncher") {
     from(rootProject.file("app/src/main/java/com/manul/lock/PocoLauncherModel.kt"))
     from(rootProject.file("app/src/main/java/com/manul/lock/PocoLauncherScreen.kt"))
+    from(rootProject.file("app/src/main/java/com/manul/lock/PermanentHttps.kt"))
     into(layout.buildDirectory.dir("generated/shared-launcher/com/manul/lock"))
 }
 tasks.named("preBuild") { dependsOn(syncSharedLauncher) }

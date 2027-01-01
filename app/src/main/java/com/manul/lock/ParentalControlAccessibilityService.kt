@@ -72,7 +72,15 @@ internal fun <T> boundedDepthFirst(
                     found
                 }.also { frame.kids = it }
             }
-            if (frame.nextChild < kids.size) {
+            if (visited >= maxNodes && frame.nextChild < kids.size) {
+                // Budget exhausted by siblings entered since this
+                // frame collected its kids: release the rest instead
+                // of entering past the cap.
+                kids.drop(frame.nextChild).forEach { extra ->
+                    runCatching { onExit(extra, frame.depth + 1) }
+                }
+                frame.nextChild = kids.size
+            } else if (frame.nextChild < kids.size) {
                 val child = kids[frame.nextChild++]
                 enter(child, frame.depth + 1)
             } else {
