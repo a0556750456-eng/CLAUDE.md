@@ -1091,14 +1091,14 @@ internal object PocoLauncherModel {
                             spanY = obj.optInt("spanY", 1).coerceIn(1, 9),
                             packageName = bounded(obj.optString("packageName"), 300),
                             component = bounded(obj.optString("component"), 500),
-                            title = obj.optString("title").take(200),
+                            title = obj.optString("title").orEmpty().take(200),
                             folderId = bounded(obj.optString("folderId"), 300),
                             members = List(minOf(membersArray.length(), 100)) {
                                 membersArray.optString(it)
                             }.mapNotNull { bounded(it, 300) }.distinct(),
                             widgetId = if (obj.has("widgetId") && !obj.isNull("widgetId")) obj.optInt("widgetId") else null,
                             widgetProvider = bounded(obj.optString("widgetProvider"), 500),
-                            widgetOptions = obj.optString("widgetOptions").take(2_000),
+                            widgetOptions = obj.optString("widgetOptions").orEmpty().take(2_000),
                             shortcutId = bounded(obj.optString("shortcutId"), 500),
                             url = bounded(obj.optString("url"), 2_000),
                             order = obj.optInt("order", index).coerceIn(-100_000, 100_000),
