@@ -40,8 +40,14 @@ class PocoLauncherModelTest {
             column = 0, spanX = 4, spanY = 2, widgetId = 42,
             widgetProvider = "com.example/.Widget", packageName = "com.example",
         )
-        val state = PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)!!
-        val decoded = PocoLauncherModel.decode(PocoLauncherModel.encode(state))!!
+        val state = try {
+            PocoLauncherModel.add(PocoLauncherState(pageCount = 2), widget)!!
+        } catch (e: Throwable) { throw AssertionError("add: " + e.stackTraceToString()) }
+        val encoded = try {
+            PocoLauncherModel.encode(state)
+        } catch (e: Throwable) { throw AssertionError("encode: " + e.stackTraceToString()) }
+        val decoded = PocoLauncherModel.decode(encoded)
+            ?: throw AssertionError("decode null for: $encoded")
         assertEquals(widget, decoded.item("widget:42"))
         assertEquals(2, decoded.pageCount)
     }
