@@ -9,3 +9,13 @@
 -dontwarn com.google.crypto.tink.**
 -dontwarn com.google.api.client.**
 -keep class androidx.work.** { *; }
+
+# Emulator launch crashed with NoClassDefFoundError for an
+# R8-obfuscated class reached from ManulApplication on startup
+# (reflection/ServiceLoader-style entry points in AndroidX/Work/
+# security libraries). Keep those libraries whole rather than
+# guessing one class at a time.
+-keep class com.manul.** { *; }
+-keep class androidx.** { *; }
+-keep class com.google.** { *; }
+-dontwarn **
